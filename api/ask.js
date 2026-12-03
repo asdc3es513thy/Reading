@@ -77,8 +77,9 @@ export async function POST(request) {
       for (const p of order) {
         let opened, sent = false;
         try {
-          opened = p === 'openrouter' ? await openOpenRouter(images, FALLBACK_CHECK + (search ? NO_SEARCH : '') + prompt, request.signal)
-            : p === 'mistral' ? await openMistral(images, FALLBACK_CHECK + (search ? NO_SEARCH : '') + prompt, request.signal)
+          const fbPrompt = (light ? '' : FALLBACK_CHECK) + (search ? NO_SEARCH : '') + prompt;
+          opened = p === 'openrouter' ? await openOpenRouter(images, fbPrompt, request.signal)
+            : p === 'mistral' ? await openMistral(images, fbPrompt, request.signal)
             : await openGemini(images, prompt, request.signal, search, light);
           for await (const ev of opened.events) {
             if (ev.t) { sent = true; send({t: ev.t}); }

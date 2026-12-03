@@ -256,7 +256,7 @@ def api_check():
     check(o['noPrompt'] == 400 and o['tooMany'] == 413 and o['badType'] == 400, 'API：無效提問和相片被拒')
     check(o['okStatus'] == 200 and o['lines'][-1].get('done') and ''.join(l.get('t', '') for l in o['lines']) == '書名：《測試》\n【核對】一。', 'API：串流答覆完整')
     check('gemini-3.1-pro-preview:streamGenerateContent' in o['path'] and o['key'] == 'test-key', 'API：用 Gemini 金鑰，預設先試 Pro（gemini-3.1-pro-preview）')
-    check('gemini-3.8-flash' in o['lightPath'], 'API：light 請求（全書整理）略過 Pro，直接用 Flash')
+    check('gemini-3.8-flash' in o['lightPath'] and o.get('lightFallbackPrompt') == '整理提問', 'API：light 請求（全書整理）略過 Pro，直接用 Flash，後備亦不加鎖鏈閘門提示')
     check(o['nopro'].get('done') is True and len(o['noproPaths']) == 2 and 'gemini-3.8-flash' in o['noproPaths'][1], 'API：Pro 用不到時自動改用 Flash')
     check(o['parts'][0] == {'inlineData': {'mimeType': 'image/png', 'data': 'AAAA'}} and o['parts'][-1] == {'text': '提問'}, 'API：相片在前、提問在後')
     check({k: o['long'][k] for k in ('done', 'truncated', 'stop')} == {'done': True, 'truncated': True, 'stop': 'MAX_TOKENS'}, 'API：答覆過長標示截短')
@@ -268,7 +268,8 @@ def api_check():
     check(o['ghGet']['providers'] == ['mistral', 'gemini'] and o['ghOnlyGet'] == ['mistral'], 'API：列出可用引擎，Mistral 先於 Gemini')
     g = o['ghReq'][0] if o['ghReq'] else {}
     check(len(o['ghReq']) == 1 and g['auth'] == 'Bearer mi-test' and g['model'] == 'mistral-large-4-0' and g['stream'] is True and g['effort'] == 'high', 'API：Mistral 請求（Large 4、串流、最高推理深度）')
-    check(g.get('content') == [{'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AAAA'}}, {'type': 'text', 'text': '提問'}], 'API：Mistral 請求相片在前、提問在後')
+    gc = g.get('content') or []
+    check(len(gc) == 2 and gc[0] == {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AAAA'}} and gc[1].get('type') == 'text' and gc[1].get('text', '').startswith('（系統註：你是後備引擎') and gc[1].get('text', '').endswith('\n\n提問'), 'API：Mistral 請求相片在前、提問在後')
     check(''.join(l.get('t', '') for l in o['gh']) == '書名：《GH》\n【核對】甲。' and o['gh'][-1].get('provider') == 'mistral', 'API：Mistral 思考區塊不混入答覆，答覆完整')
     check(o['ghFallback'].get('provider') == 'gemini' and o['ghFallbackPaths'][:2] == ['/mistral/chat/completions mistral-large-4-0', '/mistral/chat/completions mistral-medium-3-5'] and 'gemini' in o['ghFallbackPaths'][2], 'API：Mistral Large 4、Medium 3.5 都用不到時改用 Gemini')
     check(o['ghLen'].get('truncated') is True and o['ghFilter'].get('error') == 'refused', 'API：Mistral 截短和內容過濾')
