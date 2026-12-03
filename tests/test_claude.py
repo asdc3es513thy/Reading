@@ -111,6 +111,7 @@ def main():
         s = page.evaluate('window.__claude.samples[1]')
         check('【核心主張】' in s['prompt'] and NOTE not in s['prompt'], '篩書提問用【核心主張】，不含重述')
         check('核心概念：' in s['prompt'] and '深入步驟' in s['prompt'] and '不湊數' in s['prompt'], '篩書提問要求核心概念（最多五個、不湊數）及深入步驟')
+        check('[讀者貼入原文]' in s['prompt'] and '[未驗證—缺來源]' in s['prompt'] and '硬拒答' in s['prompt'] and '[原書主張]' in s['prompt'] and '[讀者拆解]' in s['prompt'], 'Claude 版篩書提問含事實閘門與無搜尋硬拒答規則')
         page.wait_for_function("document.getElementById('say').textContent.includes('已儲存')")
 
         # 同一本書的內文頁：帶入篩書時的核心概念
