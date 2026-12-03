@@ -476,7 +476,7 @@ const $ = id => document.getElementById(id);
 const NOCHAP = '未分章', NOBOOK = '未分類';
 const DAY = 864e5, IV = [1, 3, 7, 21, 60], WIP = 3, MIN_NOTE = 20, MIN_GROUP = 15, FLIP_MS = 3 * 36e5;
 const CLAUDE_URL = 'https://claude.ai/artifact/BpatGZuPqyWHMYNGSt6ksF', PAGES_URL = 'https://asdc3es513thy.github.io/Reading/';
-const DRAFT_KEY = 'reading-log:draft-note';
+const DRAFT_KEY = 'reading-log:draft-note', AUTO_DG_KEY = 'reading-log:auto-dg';
 const S = {entries: [], cards: [], sessions: [], flip: null, db: null, sample: null, assets: null, downloads: null, local: false,
   maxImg: 0, files: [], prevUrls: [], busy: false, ctl: null, open: {}, le: false, lc: false, ls: false,
   web: false, recsBusy: false, recsTried: false,
@@ -739,7 +739,7 @@ $('file').onchange = () => {
 for (const r of document.querySelectorAll('input[name="mode"]')) r.onchange = renderComposer;
 $('note').oninput = () => { store(DRAFT_KEY, $('note').value); renderComposer(); };
 $('calm').onchange = () => { S.calmTouched = true; };
-$('autoDg').onchange = renderComposer;
+$('autoDg').onchange = () => { store(AUTO_DG_KEY, $('autoDg').checked ? '1' : '0'); renderComposer(); };
 $('goal').onchange = () => { S.goalLoaded = true; if (S.db) S.db.doc('practice/goal').set({text: $('goal').value.trim(), updatedAt: Date.now()}).catch(() => {}); };
 $('goal').onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); $('goal').blur(); } };
 async function shrink(file){
@@ -1045,29 +1045,65 @@ async function saveDigest(bk, kind, text){
   await S.db.doc('digests/' + dgId(bk, kind)).set({bookTitle: bk, kind, text: text.trim(), done: [], createdAt: doc ? doc.createdAt || Date.now() : Date.now(), updatedAt: Date.now()});
   return true;
 }
-// 一鍵生成：每次請求 5 個版式，未成功的再補兩輪；只補未有的，全部已有就全部重畫
+// 一鍵生成：首輪拆成每批 5 個版式並行請求，未成功的次輪改為串行補齊；只補未有的，全部已有就全部重畫
 async function genAllDigests(bk, extra){
   if (!S.db || !S.sample || S.digBusy) return '';
   const all = DG.map(d => d[0]), missing = all.filter(k => !S.digests.some(x => x.id === dgId(bk, k)));
   const target = missing.length ? missing : all, done = new Set(), ctl = new AbortController();
   const show = t => msgTo('dgAllSay', t);
+  const fmtErr = e => errCopy(e && e.code) + '（錯誤代碼：' + ((e && e.code) || 'script') + (e && e.detail ? '；' + e.detail : '') + '）';
+  const fatal = e => ['bad_pass', 'no_pass', 'not_configured', 'server_key'].includes(e && e.code);
   S.digBusy = bk + '|*'; S.dgCtl = ctl; renderRecords(); renderComposer();
   let err = '';
   try {
     for (let round = 0; round < 2; round++) {
       const left = target.filter(k => !done.has(k));
       if (!left.length || ctl.signal.aborted) break;
-      for (let i = 0; i < left.length && !ctl.signal.aborted; i += 5) {
-        const chunk = left.slice(i, i + 5), names = chunk.map(k => DGK[k][1]).join('、');
-        const head = (round ? '補齊第 ' + round + ' 輪：' : '生成中：') + names;
-        show(head + '（已完成 ' + done.size + '/' + target.length + '）…');
-        const r = await S.sample(digestPrompt(bk, chunk, extra), {signal: ctl.signal, light: true,
-          onText: ({text}) => show(head + '（這批已收到 ' + Object.keys(splitDigests(text)).length + '/' + chunk.length + '，已完成 ' + done.size + '/' + target.length + '）…')});
-        const map = splitDigests(r.text);
-        for (const k of chunk) if (await saveDigest(bk, k, map[k])) done.add(k);
+      const chunks = [];
+      for (let i = 0; i < left.length; i += 5) chunks.push(left.slice(i, i + 5));
+      if (round === 0 && chunks.length > 1) {
+        const recv = chunks.map(() => 0);
+        const showPar = () => {
+          if (ctl.signal.aborted) return;
+          const got = recv.reduce((a, b) => a + b, 0);
+          show('首輪並行生成中（共 ' + chunks.length + ' 批，已收到 ' + got + '/' + left.length + '，已完成 ' + done.size + '/' + target.length + '）…');
+        };
+        showPar();
+        let stopFatal = false;
+        const settled = await Promise.allSettled(chunks.map(async (chunk, bi) => {
+          const r = await S.sample(digestPrompt(bk, chunk, extra), {signal: ctl.signal, light: true,
+            onText: ({text}) => { recv[bi] = Math.min(chunk.length, Object.keys(splitDigests(text)).length); showPar(); }});
+          const map = splitDigests(r.text);
+          recv[bi] = Math.min(chunk.length, Object.keys(map).length);
+          for (const k of chunk) if (!ctl.signal.aborted && await saveDigest(bk, k, map[k])) done.add(k);
+          showPar();
+        }));
+        const errs = [];
+        for (const s of settled) if (s.status === 'rejected') {
+          const e = s.reason;
+          if (!(e && e.code === 'cancelled') && !ctl.signal.aborted) {
+            errs.push(fmtErr(e));
+            if (fatal(e)) stopFatal = true;
+          }
+        }
+        if (errs.length) err = errs[0];
+        if (stopFatal) break;
+      } else {
+        err = '';
+        for (const chunk of chunks) {
+          if (ctl.signal.aborted) break;
+          const names = chunk.map(k => DGK[k][1]).join('、');
+          const head = (round ? '補齊第 ' + round + ' 輪：' : '生成中：') + names;
+          show(head + '（已完成 ' + done.size + '/' + target.length + '）…');
+          const r = await S.sample(digestPrompt(bk, chunk, extra), {signal: ctl.signal, light: true,
+            onText: ({text}) => show(head + '（這批已收到 ' + Object.keys(splitDigests(text)).length + '/' + chunk.length + '，已完成 ' + done.size + '/' + target.length + '）…')});
+          const map = splitDigests(r.text);
+          for (const k of chunk) if (await saveDigest(bk, k, map[k])) done.add(k);
+        }
       }
     }
-  } catch (e) { if (!(e && e.code === 'cancelled') && !ctl.signal.aborted) err = errCopy(e && e.code) + '（錯誤代碼：' + ((e && e.code) || 'script') + (e && e.detail ? '；' + e.detail : '') + '）'; }
+  } catch (e) { if (!(e && e.code === 'cancelled') && !ctl.signal.aborted) err = fmtErr(e); }
+  if (done.size === target.length) err = '';
   S.digBusy = null; S.dgCtl = null;
   const n = done.size, t = target.length;
   const m = ctl.signal.aborted ? '已停止，保留 ' + n + '/' + t + ' 種視覺筆記。'
@@ -2206,6 +2242,8 @@ if (window.ResizeObserver) new ResizeObserver(() => document.documentElement.sty
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { renderCards(); renderComposer(); renderFlip(); } });
 if (!load('reading-log:migrated')) { const old = load('draft-note'); if (old && !load(DRAFT_KEY)) store(DRAFT_KEY, old); store('reading-log:migrated', '1'); }
 $('note').value = load(DRAFT_KEY);
+const savedAutoDg = load(AUTO_DG_KEY);
+if (savedAutoDg === '0' || savedAutoDg === '1') $('autoDg').checked = savedAutoDg === '1';
 route(); renderAll(); start();
 })();
 </script>
