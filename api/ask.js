@@ -1,11 +1,12 @@
 // Vercel 函數：Stage 1（零成本獨立檢索）→ Stage 2（純推理備援池：Gemini → Mistral → Groq → OpenRouter）。
 // 1. 徹底剝離模型內建搜尋（Gemini 不綁定 googleSearch），所有 Stage 2 模型只跑純推理，共用同一份 Stage 1 證據包。
 // 2. Stage 1 管線（全程免付費搜尋 Key）：
-//    - 分流 A（user_text）：已有書頁圖片或足夠長度貼入原文，跳過外部搜尋，標記 [讀者貼入原文] 直入 Stage 2。
+//    - 分流 A（user_text）：內文頁圖片（模式 A）、未附書名之目錄圖片或足夠長度貼入原文，跳過外部網頁搜尋，標記 [讀者貼入原文] 直入 Stage 2。
+//    - 模式 B 封面篩書補位（cover+L0+L1）：僅拍封面的篩書圖片（模式 B）若附帶書名／作者文字（body.query 或提示詞指明），允許走 L0 ＋ L1（Serper / SerpApi / DDG+Jina）補齊 [已檢索確認] 證據包；若外部零命中則退回 user_text 保留圖片分析。
 //    - 分流 B（url_jina）：輸入含 http(s):// 網址時，經免 Key 的 https://r.jina.ai/{url}（4.5 秒逾時，最多 2 個）抓取乾淨正文，標 [已檢索確認]。
 //    - L0 公共書目底盤（並行 2.5 秒逾時）：Google Books（GOOGLE_BOOKS_API_KEY 可選）＋ Open Library（合規 User-Agent）＋ Wikipedia（zh / en）。
-//    - L1 網頁補位層（條件觸發，4.5 秒逾時）：無原文/圖片且 L0 不足以支撐深層推理時觸發；優先 SERPER_API_KEY / SERPAPI_API_KEY，預設免 Key 查 DuckDuckGo HTML 再用 r.jina.ai 抓前 1–2 篇書評正文；限流或逾時靜默放棄。
-// 3. 確定性事實閘門：無原文/圖片且 Stage 1 零命中時，後端直接回傳 [未驗證—缺來源] 硬拒答（short_circuit），絕不呼叫 Stage 2；僅命中 L0 時強制只輸出已確認書目，其餘標 [未驗證—缺來源]；證據包去重編號後硬截斷於 3,500 字元內。
+//    - L1 網頁補位層（條件觸發，4.5 秒逾時）：L0 不足以支撐深層推理時觸發；優先 SERPER_API_KEY / SERPAPI_API_KEY，預設免 Key 查 DuckDuckGo HTML 再用 r.jina.ai 抓前 1–2 篇書評正文；限流或逾時靜默放棄。
+// 3. 確定性事實閘門：無原文/圖片且 Stage 1 零命中時，後端直接回傳 [未驗證—缺來源] 硬拒答（short_circuit），絕不呼叫 Stage 2；僅命中 L0 時強制只輸出已確認書目與附圖可見原文，其餘標 [未驗證—缺來源]；證據包去重編號後硬截斷於 3,500 字元內。
 import {GoogleGenAI, ApiError} from '@google/genai';
 
 export const maxDuration = 60;
@@ -82,6 +83,7 @@ export async function POST(request) {
     if (!im || !TYPES.has(im.type) || typeof im.data !== 'string' || !im.data) return json(400, {error: 'image_rejected'});
   }
   const search = body.search === true, light = body.light === true;
+  const reqMode = typeof body.mode === 'string' ? body.mode.trim().toUpperCase() : '';
   const prompt = normDash(rawPrompt);
   const order = providers();
   const enc = new TextEncoder();
@@ -90,7 +92,7 @@ export async function POST(request) {
   // ---------- Stage 1：零成本獨立檢索與確定性事實閘門 ----------
   let s1;
   try {
-    s1 = await runStage1({prompt, images, search, light, signal: request.signal, explicitQuery: typeof body.query === 'string' ? body.query : ''});
+    s1 = await runStage1({prompt, images, search, light, signal: request.signal, explicitQuery: typeof body.query === 'string' ? body.query : '', reqMode});
   } catch (e) {
     if (request.signal && request.signal.aborted) {
       return ndjson([{error: 'cancelled'}], {'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store', 'x-retrieval-tier': 'cancelled', 'x-reasoning-provider': 'none'});
@@ -261,13 +263,20 @@ function extractUrls(text) {
   return found;
 }
 
-function parsePromptContext(prompt, explicitQuery) {
+function parsePromptContext(prompt, explicitQuery, reqMode) {
   const p = String(prompt || '');
   const isDigest = /^你是閱讀整理者。/.test(p);
   const isRecs = /^你是選書顧問。/.test(p);
   const isCollab = /^你是閱讀協作者/.test(p);
+  const isScreenCollab = /這是封面、目錄或前言，用途是篩書。/.test(p);
+  const isInnerCollab = /這是內文頁。用戶已合上書，先自己寫了重述/.test(p);
+  const isScreenMode = reqMode === 'B' || (reqMode !== 'A' && isScreenCollab);
+  const isInnerMode = reqMode === 'A' || (reqMode !== 'B' && isInnerCollab);
 
-  let userSegment = '', titleHint = '', query = String(explicitQuery || '').trim();
+  const rawExplicit = String(explicitQuery || '').trim();
+  const cleanExplicit = rawExplicit.replace(/https?:\/\/\S+/g, '').trim();
+  let userSegment = '', titleHint = '', query = cleanExplicit, screenQuery = '';
+
   if (isDigest) {
     userSegment = p;
   } else if (isRecs) {
@@ -280,30 +289,48 @@ function parsePromptContext(prompt, explicitQuery) {
   } else if (isCollab) {
     const gm = /^用戶當前要解決的問題：(.+)$/m.exec(p);
     const tm = /^上一張圖的書名：([^；\n]+)/m.exec(p);
+    const sm = /^用戶指明的篩書書名／線索：(.+)$/m.exec(p);
     const nm = /這是內文頁。用戶已合上書，先自己寫了重述：\n「([\s\S]*?)」\n+(?:這本書的核心概念|開頭五行固定格式)/.exec(p);
     const goal = gm && gm[1].trim() !== '未提供' ? gm[1].trim() : '';
     const prevTitle = tm && !/^(沒有|未提供|未能判斷)$/.test(tm[1].trim()) ? tm[1].trim() : '';
+    const screenHint = sm ? sm[1].trim() : '';
     const note = nm ? nm[1].trim() : '';
-    userSegment = [note, goal].filter(Boolean).join('\n');
-    const inNoteBook = /《([^》]{1,80})》/.exec(userSegment);
-    titleHint = (inNoteBook && inNoteBook[1].trim()) || prevTitle;
-    if (!query) query = titleHint || note.slice(0, 60) || goal.slice(0, 60);
+    if (isScreenMode) {
+      // 模式 B（封面／目錄篩書）：只採用本次明確輸入的書名／作者線索，絕不誤拿「上一張圖的書名」去搜舊書
+      const rawScreen = rawExplicit || screenHint;
+      screenQuery = rawScreen.replace(/https?:\/\/\S+/g, '').trim();
+      userSegment = [rawScreen, goal].filter(Boolean).join('\n');
+      const inBook = /《([^》]{1,80})》/.exec(screenQuery);
+      titleHint = (inBook && inBook[1].trim()) || screenQuery;
+      query = screenQuery;
+    } else {
+      userSegment = [note, goal].filter(Boolean).join('\n');
+      const inNoteBook = /《([^》]{1,80})》/.exec(userSegment);
+      titleHint = (inNoteBook && inNoteBook[1].trim()) || prevTitle;
+      if (!query) query = titleHint || note.slice(0, 60) || goal.slice(0, 60);
+    }
   } else {
-    userSegment = p;
+    userSegment = [rawExplicit, p].filter(Boolean).join('\n');
     const bm = /《([^》]{1,80})》/.exec(p) || /(?:^|\n)\s*書名\s*[:：]\s*([^\n；，。]{1,80})/.exec(p);
     const am = /(?:^|\n)\s*作者\s*[:：]\s*([^\n；，。]{1,60})/.exec(p);
     if (bm) titleHint = bm[1].replace(/[《》「」]/g, '').trim();
+    const inferred = titleHint ? [titleHint, am ? am[1].trim() : ''].filter(Boolean).join(' ') : '';
     if (!query) {
       const stripped = p.replace(/https?:\/\/\S+/g, '').replace(/\[(?:已檢索確認|讀者貼入原文|未驗證—缺來源|原書主張|讀者拆解)\]/g, '').trim();
-      query = titleHint ? [titleHint, am ? am[1].trim() : ''].filter(Boolean).join(' ') : stripped.split('\n')[0].slice(0, 80).trim();
+      query = inferred || stripped.split('\n')[0].slice(0, 80).trim();
+    }
+    if (isScreenMode) {
+      screenQuery = cleanExplicit || inferred;
+      if (!titleHint && cleanExplicit) titleHint = cleanExplicit;
     }
   }
 
-  const urls = extractUrls(isCollab || isRecs ? userSegment : p);
-  const textNoUrl = userSegment.replace(/https?:\/\/\S+/g, '').replace(/\s+/g, '');
+  const urls = extractUrls(isCollab || isRecs ? userSegment : [rawExplicit, p].filter(Boolean).join('\n'));
+  const textNoUrl = (isScreenMode ? screenQuery : userSegment.replace(/https?:\/\/\S+/g, '')).replace(/\s+/g, '');
   const hasExplicitSourceTag = /\[讀者貼入原文\]|(?:^|\n)\s*(?:原文|摘錄|目錄原文|內文|書摘)\s*[:：]/.test(userSegment);
-  const hasSubstantialText = isDigest || (!isRecs && ((hasExplicitSourceTag && textNoUrl.length >= 30) || textNoUrl.length >= MIN_USER_SOURCE_CHARS));
-  return {isDigest, isRecs, isCollab, urls, hasSubstantialText, query: query.trim(), titleHint};
+  const hasSubstantialText = isDigest || (!isRecs && !isScreenMode && ((hasExplicitSourceTag && textNoUrl.length >= 30) || textNoUrl.length >= MIN_USER_SOURCE_CHARS));
+  const allowCoverSearch = !!(isScreenMode && !isInnerMode && screenQuery && !hasSubstantialText);
+  return {isDigest, isRecs, isCollab, isScreenMode, isInnerMode, allowCoverSearch, screenQuery, urls, hasSubstantialText, query: query.trim(), titleHint};
 }
 
 function isRelevantHit(query, candidate, isRecs) {
@@ -527,13 +554,24 @@ async function searchSerper(q, signal) {
 
 async function searchSerpApi(q, signal) {
   const base = process.env.SERPAPI_URL || 'https://serpapi.com/search.json';
-  const url = `${base}?engine=google&q=${encodeURIComponent(q)}&num=5&api_key=${encodeURIComponent(process.env.SERPAPI_API_KEY.trim())}`;
+  const url = `${base}?engine=google&hl=zh-tw&q=${encodeURIComponent(q)}&num=5&api_key=${encodeURIComponent(process.env.SERPAPI_API_KEY.trim())}`;
   const r = await fetch(url, {headers: {'accept': 'application/json', 'user-agent': UA}, signal});
   if (!r.ok) return [];
   const data = await r.json();
-  return (Array.isArray(data && data.organic_results) ? data.organic_results : []).slice(0, 5)
-    .filter(x => x && x.link && isSafePublicUrl(x.link))
-    .map(x => ({title: String(x.title || x.link), uri: x.link, snippet: String(x.snippet || '')}));
+  const out = [];
+  const kg = data && data.knowledge_graph;
+  if (kg && kg.title && kg.description) {
+    const kgLink = (kg.source && kg.source.link) || kg.website || '';
+    if (kgLink && isSafePublicUrl(kgLink)) {
+      out.push({title: String(kg.title), uri: kgLink, snippet: String(kg.description)});
+    }
+  }
+  for (const x of (Array.isArray(data && data.organic_results) ? data.organic_results : []).slice(0, 5)) {
+    if (x && x.link && isSafePublicUrl(x.link)) {
+      out.push({title: String(x.title || x.link), uri: x.link, snippet: String(x.snippet || '')});
+    }
+  }
+  return out.slice(0, 5);
 }
 
 async function searchDdg(q, signal) {
@@ -640,7 +678,7 @@ function buildEvidencePack(rawItems, l0Only) {
   const items = dedupeItems(rawItems).slice(0, 6);
   if (!items.length) return '';
   const intro = l0Only
-    ? '（系統檢索證據包 — 僅命中 L0 公共書目底盤，缺章節與深層論點：以下書目屬 [已檢索確認]。強制規則：你只能輸出下方已確認的基本書目事實；凡涉及未查證的全書核心論點、章節內容、核心概念或批評，必須一律標註 [未驗證—缺來源] 並硬拒答，嚴禁憑模型記憶補完，並在下一步提示用戶補拍目錄／前言或貼上任一篇書評網址。節內嚴禁使用粗方括號符號：\n'
+    ? '（系統檢索證據包 — 僅命中 L0 公共書目底盤，缺章節與深層論點：以下書目屬 [已檢索確認]。強制規則：你只能輸出下方已確認的基本書目事實及附圖／貼入原文明確可見的 [讀者貼入原文] 內容；凡涉及未查證且附圖未展示的全書核心論點、章節內容、核心概念或批評，必須一律標註 [未驗證—缺來源] 並硬拒答，嚴禁憑模型記憶補完，並在下一步提示用戶補拍目錄／前言或貼上任一篇書評網址。節內嚴禁使用粗方括號符號：\n'
     : '（系統檢索證據包 — Stage 1 獨立檢索完成，以下編號資料均屬 [已檢索確認]；你處於純推理階段，嚴禁腦補證據包與讀者原文以外的書本事實，缺來源處一律標 [未驗證—缺來源]，節內嚴禁使用粗方括號符號：\n';
   const outro = '\n）';
   const budget = MAX_EVIDENCE - intro.length - outro.length;
@@ -694,12 +732,12 @@ function buildShortCircuitText(titleHint, isRecs) {
   ].join('\n');
 }
 
-async function runStage1({prompt, images, search, light, signal, explicitQuery}) {
+async function runStage1({prompt, images, search, light, signal, explicitQuery, reqMode}) {
   const hasImages = images.length > 0;
   if (!search || light) {
     return {tier: 'user_text', shortCircuit: false, l0Only: false, evidenceBlock: '', sources: []};
   }
-  const ctx = parsePromptContext(prompt, explicitQuery);
+  const ctx = parsePromptContext(prompt, explicitQuery, reqMode);
   const hasDirectSource = hasImages || ctx.hasSubstantialText;
 
   // 分流 B：直讀用戶輸入內的 http(s):// 書評網址（最多 2 個，4.5s 逾時）
@@ -709,11 +747,12 @@ async function runStage1({prompt, images, search, light, signal, explicitQuery})
     jinaItems = settled.filter(Boolean);
   }
 
-  // 分流 A：已有書頁圖片或足夠長度貼入原文 → 跳過網頁搜尋，直接進入 Stage 2
-  if (hasDirectSource) {
+  // 分流 A：內文頁圖片（模式 A）、未附書名之目錄圖片或足夠長度貼入原文 → 跳過網頁搜尋，直接進入 Stage 2
+  // 例外：模式 B 僅拍封面且明確附帶書名／作者文字（ctx.allowCoverSearch）時，繼續往下走 L0＋L1 補齊證據包
+  if (hasDirectSource && !ctx.allowCoverSearch) {
     if (jinaItems.length) {
       return {
-        tier: 'url_jina',
+        tier: hasImages && ctx.isScreenMode ? 'cover+url_jina' : 'url_jina',
         shortCircuit: false,
         l0Only: false,
         evidenceBlock: buildEvidencePack(jinaItems, false),
@@ -723,8 +762,8 @@ async function runStage1({prompt, images, search, light, signal, explicitQuery})
     return {tier: 'user_text', shortCircuit: false, l0Only: false, evidenceBlock: '', sources: []};
   }
 
-  // 無原文／圖片，但分流 B 已成功抓回書評網址正文 → 標 [已檢索確認] 進入 Stage 2
-  if (jinaItems.length) {
+  // 無原文／圖片（且非封面附書名補位），但分流 B 已成功抓回書評網址正文 → 標 [已檢索確認] 進入 Stage 2
+  if (!ctx.allowCoverSearch && jinaItems.length) {
     return {
       tier: 'url_jina',
       shortCircuit: false,
@@ -734,8 +773,9 @@ async function runStage1({prompt, images, search, light, signal, explicitQuery})
     };
   }
 
-  // 無原文／圖片且無直讀網址：若連有效查詢字都沒有，直接短路
+  // 無有效查詢字：若有附圖則退回 user_text 保留圖片分析；若無附圖則確定性短路
   if (!ctx.query) {
+    if (hasImages) return {tier: 'user_text', shortCircuit: false, l0Only: false, evidenceBlock: '', sources: []};
     return {tier: 'short_circuit', shortCircuit: true, l0Only: false, evidenceBlock: '', sources: [], refusalText: buildShortCircuitText(ctx.titleHint, ctx.isRecs)};
   }
 
@@ -743,14 +783,19 @@ async function runStage1({prompt, images, search, light, signal, explicitQuery})
   const l0Items = await runL0(ctx.query, ctx.isRecs, signal);
   const l0BodyChars = l0Items.reduce((n, x) => n + (x.bodyChars || 0), 0);
 
-  // L1：網頁補位層（僅當無原文/圖片且 L0 不足以支撐深層推理時觸發，總逾時 4.5s）
+  // L1：網頁補位層（L0 有效資訊不足以支撐深層推理時觸發；優先 Serper / SerpApi，預設免 Key DDG + Jina，總逾時 4.5s）
   let l1 = {items: [], tag: ''};
-  if (ctx.isRecs || l0BodyChars < 1200) {
+  const jinaBodyChars = jinaItems.reduce((n, x) => n + (x.bodyChars || 0), 0);
+  if (ctx.isRecs || (l0BodyChars + jinaBodyChars) < 1200) {
     l1 = await runL1(ctx.query, ctx.isRecs, signal);
   }
 
-  const all = dedupeItems([...l0Items, ...l1.items]);
+  const all = dedupeItems([...jinaItems, ...l0Items, ...l1.items]);
   if (!all.length) {
+    // 若已有封面／書頁附圖（如模式 B），外部檢索零命中時退回 user_text 保留圖片分析，不丟棄附圖
+    if (hasImages) {
+      return {tier: 'user_text', shortCircuit: false, l0Only: false, evidenceBlock: '', sources: []};
+    }
     return {
       tier: 'short_circuit',
       shortCircuit: true,
@@ -761,8 +806,13 @@ async function runStage1({prompt, images, search, light, signal, explicitQuery})
     };
   }
 
-  const l0Only = l0Items.length > 0 && !l1.items.length && l0BodyChars < 1200 && !ctx.isRecs;
-  const tier = [l0Items.length ? 'L0' : '', l1.items.length ? `L1(${l1.tag})` : ''].filter(Boolean).join('+') || 'L0';
+  const l0Only = l0Items.length > 0 && !l1.items.length && !jinaItems.length && l0BodyChars < 1200 && !ctx.isRecs;
+  const tierParts = [
+    jinaItems.length ? 'url_jina' : '',
+    l0Items.length ? 'L0' : '',
+    l1.items.length ? `L1(${l1.tag})` : ''
+  ].filter(Boolean);
+  const tier = (hasImages && ctx.isScreenMode ? 'cover+' : '') + (tierParts.join('+') || 'L0');
   return {
     tier,
     shortCircuit: false,

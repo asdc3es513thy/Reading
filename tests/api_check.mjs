@@ -114,8 +114,21 @@ const fake = http.createServer((req, res) => {
     }
 
     if (req.url.startsWith('/serpapi')) {
+      if (s1Mode !== 'serpapi') {
+        res.writeHead(200, {'content-type': 'application/json'});
+        return res.end(JSON.stringify({organic_results: []}));
+      }
       res.writeHead(200, {'content-type': 'application/json'});
-      return res.end(JSON.stringify({organic_results: []}));
+      return res.end(JSON.stringify({
+        knowledge_graph: {
+          title: '刻意練習：提問與專家表現',
+          description: '由 Anders Ericsson 提出，強調目標、回饋與心理表徵。',
+          source: {link: 'https://example.com/kg-peak'}
+        },
+        organic_results: [
+          {title: '刻意練習提問完整目錄與書評', link: 'https://example.com/serpapi-review', snippet: '第一章至第九章核心論點與批評'}
+        ]
+      }));
     }
 
     if (req.url.startsWith('/ddg')) {
@@ -540,6 +553,69 @@ out.l0RichSkipL1 = {
   evidenceChars: l0rLines[l0rLines.length - 1].debug.evidenceChars
 };
 
+// 8. 區分模式 A（內文頁圖片 → 跳過網頁搜尋）與模式 B（僅拍封面的篩書圖片＋附帶書名 → 走 L0＋SerpApi / DDG+Jina 補證據包）
+s1Mode = 'serpapi';
+process.env.SERPAPI_API_KEY = 'sa-test';
+
+// 8a. 模式 A（內文頁圖片）：即使帶有上一張書名或 query，仍嚴格跳過外部搜尋，只用 [讀者貼入原文]
+b4 = seen.length;
+const maPrompt = '你是閱讀協作者\n上一張圖的書名：刻意練習；章節：第一章\n這是內文頁。用戶已合上書，先自己寫了重述：\n「練習需要即時回饋與明確目標。」\n開頭五行固定格式，每行一項：';
+const maRes = await post({pass: 'secret', prompt: maPrompt, images: [{type: 'image/png', data: 'AAAA'}], search: true, mode: 'A', query: '刻意練習'});
+const maLines = await readLines(maRes);
+const maLlm = seen.slice(b4).find(x => isLlmPath(x.path));
+out.modeAImageSkip = {
+  tierHeader: maRes.headers.get('x-retrieval-tier'),
+  s1Calls: seen.slice(b4).filter(x => isStage1Path(x.path)).length,
+  done: maLines[maLines.length - 1],
+  sentPrompt: maLlm ? maLlm.body.contents[0].parts.slice(-1)[0].text : ''
+};
+
+// 8b. 模式 B（僅拍封面圖片＋前端同時送出 query 書名，配置 SERPAPI_API_KEY）：走 L0＋SerpApi＋Jina 補齊證據包，並同時保留封面圖送入 Stage 2
+b4 = seen.length;
+const mbPrompt = '你是閱讀協作者\n上一張圖的書名：舊書甲；章節：沒有\n這是封面、目錄或前言，用途是篩書。用戶未讀內文，沒有重述。\n用戶指明的篩書書名／線索：刻意練習\n開頭三行固定格式，每行一項：';
+const mbRes = await post({pass: 'secret', prompt: mbPrompt, images: [{type: 'image/png', data: 'AAAA'}], search: true, mode: 'B', query: '刻意練習'});
+const mbLines = await readLines(mbRes);
+const mbLlm = seen.slice(b4).find(x => isLlmPath(x.path));
+const mbParts = mbLlm ? mbLlm.body.contents[0].parts : [];
+out.modeBCoverSerpApi = {
+  tierHeader: mbRes.headers.get('x-retrieval-tier'),
+  done: mbLines[mbLines.length - 1],
+  serpApiCalled: seen.slice(b4).some(x => x.path.startsWith('/serpapi')),
+  hasInlineImage: !!(mbParts[0] && mbParts[0].inlineData && mbParts[0].inlineData.data === 'AAAA'),
+  sentPrompt: mbParts.length ? mbParts[mbParts.length - 1].text : ''
+};
+delete process.env.SERPAPI_API_KEY;
+
+// 8c. 模式 B（無付費搜尋 Key，僅靠提示詞「用戶指明的篩書書名／線索」）：自動走免 Key L0＋DDG＋Jina 補齊證據包
+s1Mode = 'rich';
+b4 = seen.length;
+const mbDdgRes = await post({pass: 'secret', prompt: mbPrompt, images: [{type: 'image/png', data: 'AAAA'}], search: true});
+out.modeBCoverPromptHint = {
+  tierHeader: mbDdgRes.headers.get('x-retrieval-tier'),
+  done: (await readLines(mbDdgRes)).pop()
+};
+
+// 8d. 模式 B（拍詳細目錄但未填本次書名，且存在「上一張圖的書名：刻意練習」）：絕不誤搜上一本書，直接走 user_text 分析附圖
+b4 = seen.length;
+const mbNoTitlePrompt = '你是閱讀協作者\n上一張圖的書名：刻意練習；章節：第一章\n這是封面、目錄或前言，用途是篩書。用戶未讀內文，沒有重述。\n開頭三行固定格式，每行一項：';
+const mbNoTitleRes = await post({pass: 'secret', prompt: mbNoTitlePrompt, images: [{type: 'image/png', data: 'AAAA'}], search: true, mode: 'B'});
+await mbNoTitleRes.text();
+out.modeBNoTitleNoLeak = {
+  tierHeader: mbNoTitleRes.headers.get('x-retrieval-tier'),
+  s1Calls: seen.slice(b4).filter(x => isStage1Path(x.path)).length
+};
+
+// 8e. 模式 B（拍封面＋附書名，但外部檢索全數零命中）：不觸發 short_circuit 丟棄圖片，平滑退回 user_text 交 Stage 2 讀圖
+s1Mode = 'empty';
+b4 = seen.length;
+const mbMissRes = await post({pass: 'secret', prompt: mbPrompt, images: [{type: 'image/png', data: 'AAAA'}], search: true, mode: 'B', query: '不存在的冷門自費出版2099'});
+const mbMissLines = await readLines(mbMissRes);
+out.modeBCoverMissFallback = {
+  tierHeader: mbMissRes.headers.get('x-retrieval-tier'),
+  llmCalls: seen.slice(b4).filter(x => isLlmPath(x.path)).length,
+  done: mbMissLines[mbMissLines.length - 1]
+};
+
 delete process.env.OPENROUTER_API_KEY;
 delete process.env.GROQ_API_KEY;
 delete process.env.GEMINI_API_KEY;
@@ -572,6 +648,17 @@ assert.equal(out.serperPreferred.retrieval, 'L0+L1(serper+jina)');
 assert.equal(out.l0RichSkipL1.tierHeader, 'L0');
 assert.equal(out.l0RichSkipL1.ddgCalls, 0);
 assert.ok(out.l0RichSkipL1.evidenceChars <= 3500);
+assert.equal(out.modeAImageSkip.tierHeader, 'user_text');
+assert.equal(out.modeAImageSkip.s1Calls, 0);
+assert.equal(out.modeBCoverSerpApi.tierHeader, 'cover+L0+L1(serpapi+jina)');
+assert.equal(out.modeBCoverSerpApi.serpApiCalled, true);
+assert.equal(out.modeBCoverSerpApi.hasInlineImage, true);
+assert.ok(out.modeBCoverSerpApi.sentPrompt.includes('[已檢索確認]'));
+assert.equal(out.modeBCoverPromptHint.tierHeader, 'cover+L0+L1(ddg+jina)');
+assert.equal(out.modeBNoTitleNoLeak.tierHeader, 'user_text');
+assert.equal(out.modeBNoTitleNoLeak.s1Calls, 0);
+assert.equal(out.modeBCoverMissFallback.tierHeader, 'user_text');
+assert.equal(out.modeBCoverMissFallback.llmCalls, 1);
 assert.ok(out.groqFallbackText.includes('[未驗證—缺來源]'));
 
 console.log(JSON.stringify(out));

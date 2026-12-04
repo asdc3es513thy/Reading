@@ -225,13 +225,18 @@ def web_mode(b, url, img):
     page.click('#recsBtn')
     page.wait_for_function("document.getElementById('recsSay').textContent.includes('更新於')")
     check(len([c for c in calls if '你是選書顧問' in c['prompt']]) == 2, '按「更新推介」即重新搜尋')
-    # 篩書一鍵：核心主張＋十種視覺筆記
+    # 篩書一鍵：核心主張＋十種視覺筆記，並支援僅拍封面時一併送出書名供 Stage 1 檢索
+    check(page.is_hidden('#screenBookWrap') and last.get('mode') == 'A', '內文頁模式隱藏篩書書名欄並標記 mode=A')
     page.check('#modeB')
+    check(page.is_visible('#screenBookWrap'), '篩書模式顯示選填書名／作者欄')
+    page.fill('#screenBook', '測試之書')
     page.set_input_files('#file', img)
     check(page.inner_text('#askBtn') == '篩書：核心主張＋十種視覺筆記', '篩書按鈕預設同時生成十種視覺筆記')
     n0 = len(calls)
     page.click('#askBtn')
     page.wait_for_function("document.getElementById('dgAllSay').textContent.includes('已生成 10 種')", timeout=20000)
+    b_call = calls[n0]
+    check(b_call.get('mode') == 'B' and b_call.get('query') == '測試之書' and '用戶指明的篩書書名／線索：測試之書' in b_call['prompt'] and page.input_value('#screenBook') == '', '篩書模式同時送出 mode=B 與書名 query 供 Stage 1 檢索，儲存後自動清空')
     dg = [c for c in calls[n0:] if '===版式：/' in c['prompt']]
     check(len(dg) == 3 and not any(c['images'] for c in dg) and all('篩書' in c['prompt'] for c in dg), '一按篩書：兩批生成十種，漏了的自動補齊，不附相片')
     check(page.evaluate("document.querySelectorAll('.dg-chip.has').length") == 10 and page.inner_text('#dgAllBtn') == '全部重新生成', '十種版式全部儲存')
@@ -310,6 +315,11 @@ def api_check():
     check(o['ddgBlockedGraceful'].get('done') is True and o['serperPreferred'].get('retrieval') == 'L0+L1(serper+jina)', 'API：DDG 封鎖靜默降級不崩潰，有 SERPER_API_KEY 時優先採用')
     l0r = o['l0RichSkipL1']
     check(l0r['tierHeader'] == 'L0' and l0r['ddgCalls'] == 0 and 1000 < l0r['evidenceChars'] <= 3500, 'API：L0 資訊充足時條件式跳過 L1 網頁補位並截斷於 3,500 字元內')
+    ma = o['modeAImageSkip']
+    check(ma['tierHeader'] == 'user_text' and ma['s1Calls'] == 0 and '[讀者貼入原文]' in ma['sentPrompt'], 'API：模式 A（內文頁圖片）即使附書名仍嚴格跳過網頁搜尋')
+    mb = o['modeBCoverSerpApi']
+    check(mb['tierHeader'] == 'cover+L0+L1(serpapi+jina)' and mb['serpApiCalled'] and mb['hasInlineImage'] and '[已檢索確認]' in mb['sentPrompt'], 'API：模式 B（僅拍封面圖片＋附帶書名）允許走 L0＋SerpApi＋Jina 補證據包並保留封面圖')
+    check(o['modeBCoverPromptHint']['tierHeader'] == 'cover+L0+L1(ddg+jina)' and o['modeBNoTitleNoLeak']['tierHeader'] == 'user_text' and o['modeBNoTitleNoLeak']['s1Calls'] == 0 and o['modeBCoverMissFallback']['tierHeader'] == 'user_text' and o['modeBCoverMissFallback']['llmCalls'] == 1, 'API：模式 B 支援提示詞書名免 Key 補位、未填書名不誤搜舊書、檢索零命中退回讀圖不丟棄封面')
 
 if __name__ == '__main__':
     main()

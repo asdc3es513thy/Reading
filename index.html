@@ -180,6 +180,7 @@ details.chap>summary .n{color:var(--muted);font-weight:400;font-size:.85rem;whit
         <textarea id="note" maxlength="4000"></textarea>
         <p class="msg" id="noteCount"></p>
       </div>
+      <label class="f" id="screenBookWrap" hidden>選填：書名／作者（或書評網址）— 僅拍封面時填上，供後端檢索書目與書評<input type="text" id="screenBook" list="bookNames" maxlength="200" placeholder="例如：刻意練習 Anders Ericsson（若已拍詳細目錄可留空）"></label>
       <label class="pick" id="pickLabel"><input type="file" id="file" accept="image/jpeg,image/png,image/webp" multiple><span id="pickText"></span></label>
       <div class="thumbs nozoom" id="preview" hidden></div>
       <details class="opt">
@@ -465,7 +466,7 @@ details.chap>summary .n{color:var(--muted);font-weight:400;font-size:.85rem;whit
 
   <footer class="foot">
     <p class="msg" id="whereAmI"></p>
-    <p class="msg">版本 2026-12-04 · 315daa7 · 原始檔：<a class="link" href="https://github.com/asdc3es513thy/Reading" target="_blank" rel="noopener">GitHub Reading</a></p>
+    <p class="msg">版本 2026-12-04 · 7a11521 · 原始檔：<a class="link" href="https://github.com/asdc3es513thy/Reading" target="_blank" rel="noopener">GitHub Reading</a></p>
   </footer>
 </div>
 
@@ -648,6 +649,7 @@ function buildPrompt(mode, c, note, nImg){
   ];
   if (mode === 'B') return head.concat([
     '這是封面、目錄或前言，用途是篩書。用戶未讀內文，沒有重述。',
+    ...(c.screenBook ? ['用戶指明的篩書書名／線索：' + c.screenBook] : []),
     c.web
       ? '圖中資料少時，結合系統檢索證據包（若有）與附圖可見文字分析：核心主張嚴格按 [已檢索確認] 與 [讀者貼入原文] 寫，不要只從書名和副標題腦補；背景與批評只引用證據包或附圖可查證的批評者與論點；第一性原理和解構針對這本書可驗證的 [原書主張] 推導，若證據包與附圖均無法查證，一律標 [未驗證—缺來源] 並硬拒答。'
       : '圖中資料少且無搜尋：嚴守事實閘門，附圖封面或目錄未展示的全書論點、章節與核心概念，一律標 [未驗證—缺來源] 並硬拒答、不腦補；只對附圖 [讀者貼入原文] 明確寫出的內容做分析，若僅有封面且無可驗證論點，在各節直接標 [未驗證—缺來源] 並說明需補拍目錄、前言或內文頁。',
@@ -679,9 +681,15 @@ function buildPrompt(mode, c, note, nImg){
     '【下一步】行動：一句話，並判斷這頁值不值得升級為模型卡（值得或不值得，附一句理由）。蘇格拉底式提問：三條由這一頁出發、層層遞進的開放問題，不給答案、不暗示答案，目的是引發好奇心。'
   ]).join('\n');
 }
+function cleanScreenTitle(s){
+  const raw = String(s || '').replace(/https?:\/\/\S+/g, '').trim();
+  if (!raw) return '';
+  const m = /《([^》]{1,60})》/.exec(raw);
+  return cleanTitle(m ? m[1] : raw);
+}
 function ctx(){
   const last = S.entries[0], t = last ? bookOf(last) : '';
-  return {title: t === NOBOOK ? '' : t, chapter: last ? (last.chapter || '') : '', question: $('goal').value.trim(), concepts: conceptsOf(t), web: S.web};
+  return {title: t === NOBOOK ? '' : t, chapter: last ? (last.chapter || '') : '', question: $('goal').value.trim(), screenBook: $('screenBook').value.trim(), concepts: conceptsOf(t), web: S.web};
 }
 // 同一本書最近一次篩書答覆中的「核心概念」，供內文頁核對時對照
 function conceptsOf(t){
@@ -706,6 +714,7 @@ function gate(){
 function renderComposer(){
   const mode = curMode(), n = plain($('note').value).length, g = gate(), fl = flipNow();
   $('noteWrap').hidden = mode === 'B';
+  $('screenBookWrap').hidden = mode !== 'B';
   $('modeHint').textContent = mode === 'A'
     ? '先合上書寫重述，再影這一頁。Claude 只做核對：你覆蓋了、遺漏了、講錯了哪些要點。'
     : '未讀內文時用：不用重述，直接取得核心主張、批評，和這本書值不值得讀。';
@@ -742,6 +751,7 @@ $('calm').onchange = () => { S.calmTouched = true; };
 $('autoDg').onchange = () => { store(AUTO_DG_KEY, $('autoDg').checked ? '1' : '0'); renderComposer(); };
 $('goal').onchange = () => { S.goalLoaded = true; if (S.db) S.db.doc('practice/goal').set({text: $('goal').value.trim(), updatedAt: Date.now()}).catch(() => {}); };
 $('goal').onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); $('goal').blur(); } };
+$('screenBook').onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); $('screenBook').blur(); } };
 async function shrink(file){
   try {
     const bmp = await createImageBitmap(file, {imageOrientation: 'from-image'});
@@ -788,6 +798,7 @@ async function saveEntry(rec, blobs){
 function afterSave(rec, text){
   S.files = []; $('file').value = '';
   if (rec.mode === 'A') { $('note').value = ''; store(DRAFT_KEY, ''); }
+  if (rec.mode === 'B') $('screenBook').value = '';
   renderPreview();
   const fl = flipNow(); S.calmTouched = false; $('calm').checked = !!fl && fl.result === 'calm';
   $('live').hidden = true; $('liveText').textContent = '';
@@ -796,22 +807,24 @@ function afterSave(rec, text){
 }
 async function submit(withAnswer){
   if (S.busy || !S.db) return;
-  const mode = curMode(), note = mode === 'A' ? $('note').value.trim() : '';
+  const mode = curMode(), note = mode === 'A' ? $('note').value.trim() : '', screenBook = mode === 'B' ? $('screenBook').value.trim() : '';
   if (withAnswer) { if (!S.sample) return; const g = gate(); if (!g.ok) { say(g.msg); return; } }
   else if (!S.files.length && !note) { say('請先上載相片或寫下重述。'); return; }
   setBusy(true); say('');
   const blobs = await Promise.all(S.files.map(shrink));
   const rec = draftRecord(mode, note);
+  if (screenBook) rec.bookTitle = cleanScreenTitle(screenBook);
   if (withAnswer) {
     $('live').hidden = false; $('liveText').textContent = '思考中…通常需要十多秒至一分鐘。';
     S.ctl = new AbortController();
     try {
       const imgs = S.maxImg > 0 ? blobs : [];
-      const opts = {signal: S.ctl.signal, search: S.web, onText: ({text}) => { $('liveText').textContent = text; }};
+      const opts = {signal: S.ctl.signal, search: S.web, mode, ...(screenBook ? {query: screenBook} : {}), onText: ({text}) => { $('liveText').textContent = text; }};
       if (imgs.length) opts.images = imgs;
       const r = await S.sample(buildPrompt(mode, ctx(), note, imgs.length), opts);
       const p = parseAnswer(r.text);
-      Object.assign(rec, {answer: p.text, truncated: !!r.truncated, engine: r.engine || '', sources: webLinks(r.sources), skipped: (r.skipped || []).slice(0, 6), bookTitle: p.title, chapter: p.chapter, bookType: p.type || typeFor(p.title), cover: p.cover, wrong: p.wrong});
+      const finalTitle = p.title || rec.bookTitle;
+      Object.assign(rec, {answer: p.text, truncated: !!r.truncated, engine: r.engine || '', sources: webLinks(r.sources), skipped: (r.skipped || []).slice(0, 6), bookTitle: finalTitle, chapter: p.chapter, bookType: p.type || typeFor(finalTitle), cover: p.cover, wrong: p.wrong});
     } catch (e) {
       const kept = e && e.text ? e.text : '';
       $('liveText').textContent = kept; $('live').hidden = !kept;
@@ -2301,7 +2314,7 @@ function remoteSample(max){
       images.push({type: (b.type || 'image/jpeg'), data: u.slice(i + 1)});
     }
     let r;
-    try { r = await fetch('api/ask', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({prompt, images, pass, search: !!opts.search, light: !!opts.light}), signal: opts.signal}); }
+    try { r = await fetch('api/ask', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({prompt, images, pass, search: !!opts.search, light: !!opts.light, ...(opts.mode ? {mode: opts.mode} : {}), ...(opts.query ? {query: String(opts.query)} : {})}), signal: opts.signal}); }
     catch (e) { throw {code: e && e.name === 'AbortError' ? 'cancelled' : 'network'}; }
     if (!r.ok) { let c = ''; try { c = (await r.json()).error; } catch (e) {} if (c === 'bad_pass') store(PASS_KEY, ''); throw {code: c || 'upstream', detail: c ? '' : 'HTTP ' + r.status}; }
     const rd = r.body.getReader(), dec = new TextDecoder();
