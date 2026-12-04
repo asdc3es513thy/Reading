@@ -624,7 +624,7 @@ function buildPrompt(mode, c, note, nImg){
     '4. 第一性原理：把主張拆到不能再拆的基本事實或約束，分清事實與假設，只用基本事實一步一步重新推導，不靠類比、慣例或權威。',
     '5. 時間盒：每頁只深入最重要的一點，寧可少而深，不要多而淺。',
     c.web
-      ? '6. 書籍事實與核心概念閘門：你可以用 Google 搜尋，作答前必須先搜尋書名加作者，查證全書目錄、出版資料、作者背景、主要書評、學術或專業批評、同主題證據更強的書或研究。所有涉及書本事實、原書論點或核心概念的陳述，句首必須加上來源標籤：[已檢索確認]（來自本次搜尋到的可靠來源）、[讀者貼入原文]（來自附圖書頁或用戶貼入原文）、[未驗證—缺來源]（附圖與搜尋均無法查證）。嚴禁腦補原書沒有展出的章節、論點、數據、頁碼或引文；凡無搜尋結果且附圖未顯示的書本事實，一律標 [未驗證—缺來源] 並硬拒答該部分，不得憑模型記憶補完。並明確區分 [原書主張]（作者在原書提出的論點）與 [讀者拆解]（你或讀者的推導、條件分析與拆解）。'
+      ? '6. 書籍事實與核心概念閘門：網頁版由後端獨立檢索提供證據包（你處於純推理階段，不可假裝自行上網搜尋）。所有涉及書本事實、原書論點或核心概念的陳述，句首必須加上來源標籤：[已檢索確認]（僅限系統檢索證據包明列的可靠來源）、[讀者貼入原文]（來自附圖書頁或用戶貼入原文）、[未驗證—缺來源]（證據包與附圖均無法查證）。嚴禁腦補證據包與原文沒有展出的章節、論點、數據、頁碼或引文；凡無檢索證據且附圖未顯示的書本事實，一律標 [未驗證—缺來源] 並硬拒答該部分，不得憑模型記憶補完。並明確區分 [原書主張]（作者在原書提出的論點）與 [讀者拆解]（你或讀者的推導、條件分析與拆解）。'
       : '6. 書籍事實與核心概念閘門：你不能上網，不要假裝查過。所有涉及書本事實、原書論點或核心概念的陳述，句首必須加上來源標籤：[讀者貼入原文]（僅限附圖書頁或用戶貼入原文明確出現的內容）、[未驗證—缺來源]（附圖未顯示的部分）。無搜尋或無原文時一律硬拒答、不腦補，禁止憑模型記憶補寫原書章節、論點、數據、頁碼或引文。並明確區分 [原書主張] 與 [讀者拆解]。',
     '7. 推理要用機制：只在通過上述事實閘門、確認 [原書主張] 來源後，才用 [讀者拆解] 進入推導；推導時引用該領域已確立的認知、物理、經濟或統計規律作為齒輪，標明「領域機制」（此屬 [讀者拆解]，不得冒充 [原書主張]）。若整頁無可驗證的 [原書主張]，直接標 [未驗證—缺來源] 並硬拒答，說明缺少哪些原文或檢索資料，不得硬推。',
     '',
@@ -649,7 +649,7 @@ function buildPrompt(mode, c, note, nImg){
   if (mode === 'B') return head.concat([
     '這是封面、目錄或前言，用途是篩書。用戶未讀內文，沒有重述。',
     c.web
-      ? '圖中資料少，先用搜尋補足：全書目錄和各章主旨、作者的核心論點和證據、專業書評和批評。核心主張按 [已檢索確認] 與 [讀者貼入原文] 寫，不要只從書名和副標題腦補；背景與批評要具體寫出搜尋到的批評者或來源和他們的論點；第一性原理和解構針對這本書可驗證的 [原書主張] 推導，若搜尋與附圖均無法查證，一律標 [未驗證—缺來源] 並硬拒答。'
+      ? '圖中資料少時，結合系統檢索證據包（若有）與附圖可見文字分析：核心主張嚴格按 [已檢索確認] 與 [讀者貼入原文] 寫，不要只從書名和副標題腦補；背景與批評只引用證據包或附圖可查證的批評者與論點；第一性原理和解構針對這本書可驗證的 [原書主張] 推導，若證據包與附圖均無法查證，一律標 [未驗證—缺來源] 並硬拒答。'
       : '圖中資料少且無搜尋：嚴守事實閘門，附圖封面或目錄未展示的全書論點、章節與核心概念，一律標 [未驗證—缺來源] 並硬拒答、不腦補；只對附圖 [讀者貼入原文] 明確寫出的內容做分析，若僅有封面且無可驗證論點，在各節直接標 [未驗證—缺來源] 並說明需補拍目錄、前言或內文頁。',
     '開頭三行固定格式，每行一項：',
     titleRule,
@@ -763,7 +763,7 @@ function errCopy(code){
     case 'no_pass': return '請先在上面輸入通行碼。';
     case 'empty': return 'AI 沒有回覆任何內容，未儲存，請再試一次。';
     case 'bad_pass': return '通行碼不正確，請檢查後再試。';
-    case 'not_configured': case 'server_key': return '網站的 AI 金鑰未設定好或已失效，請在 Vercel 檢查 OPENROUTER_API_KEY、MISTRAL_API_KEY、GEMINI_API_KEY 和 APP_PASSCODE。';
+    case 'not_configured': case 'server_key': return '網站的 AI 金鑰未設定好或已失效，請在 Vercel 檢查 GEMINI_API_KEY、MISTRAL_API_KEY、GROQ_API_KEY、OPENROUTER_API_KEY 和 APP_PASSCODE。';
     case 'too_many_images': return '相片太多，一次最多 ' + S.maxImg + ' 張。';
     case 'refused': return 'AI 拒絕處理這個內容，請換一張相片或修改文字。';
     case 'prompt_too_large': return '文字太長，請縮短你的重述。';
@@ -2327,19 +2327,19 @@ function remoteSample(max){
     }
     if (!end) throw {code: 'network', text};
     if (!text.trim()) throw {code: 'empty', detail: end.provider || ''};
-    const engine = [ENGINE[end.provider] || end.provider, end.model].filter(Boolean).join(' · ');
+    const engine = [ENGINE[end.provider] || end.provider, end.model, end.retrieval ? '檢索 ' + end.retrieval : ''].filter(Boolean).join(' · ');
     return {text, truncated: !!end.truncated, sources: Array.isArray(end.sources) ? end.sources : [], skipped: Array.isArray(end.skipped) ? end.skipped.map(String) : [], engine};
   };
   ask.limits = async () => ({images: {maxCount: max}});
   return ask;
 }
-/* ---------- new-book recommendations (web version only: Gemini + Google Search) ---------- */
+/* ---------- new-book recommendations (web version only: Stage 1 independent retrieval + Stage 2 reasoning) ---------- */
 const RECS_KEY = 'reading-log:recs', RECS_TRY_KEY = 'reading-log:recs-tried', WEEK = 7 * DAY;
 function readRecs(){ try { const r = JSON.parse(load(RECS_KEY) || 'null'); return r && r.at && typeof r.text === 'string' ? r : null; } catch (e) { return null; } }
 function recsPrompt(){
   const goal = $('goal').value.trim(), books = [];
   for (const e of S.entries) { const b = bookOf(e); if (b !== NOBOOK && !books.includes(b)) books.push(b); }
-  return ['你是選書顧問。請先用 Google 搜尋，找出最近 12 個月內出版或即將出版的書（任何語言、任何出版地，不限任何圖書館館藏），推介最多五本，不湊數。',
+  return ['你是選書顧問。請嚴格根據系統獨立檢索提供的近期出版書訊與書評證據（任何語言、任何出版地，不限任何圖書館館藏），推介最多五本最近 12 個月內出版或即將出版的書，不湊數。',
     '',
     goal ? '我當前要解決的問題：' + goal : '我未填當前要解決的問題：請按我讀過的書推斷我的興趣，並在開頭用一句說明你的推斷。',
     '已讀或已篩過的書：' + (books.length ? books.map(b => '《' + b + '》' + (typeFor(b) ? '（' + typeFor(b) + '）' : '')).join('、') : '暫無'),
@@ -2355,7 +2355,7 @@ function recsPrompt(){
     '證據與主要批評：證據類型（研究數據、個人經驗、成功案例）及已知批評',
     '7 天內第一個驗證訊號：讀完可以做的最小實驗',
     '',
-    '只寫搜尋結果能支持的資料；出版日期或譯本未能確認就寫「未確認」。用繁體中文書面語，不要開場白和總結。'].join('\n');
+    '只寫系統檢索證據包能支持的資料；出版日期或譯本未能確認就寫「未確認」。用繁體中文書面語，不要開場白和總結。'].join('\n');
 }
 function renderRecs(){
   const r = readRecs();
@@ -2397,7 +2397,7 @@ async function detectApi(){
     return c && c.app === '睇書記錄' && c.configured ? c : null;
   } catch (e) { return null; }
 }
-const ENGINE = {openrouter: 'OpenRouter', mistral: 'Mistral', github: 'GitHub Models', gemini: 'Gemini'};
+const ENGINE = {gemini: 'Gemini', mistral: 'Mistral', groq: 'Groq', openrouter: 'OpenRouter', github: 'GitHub Models', none: '事實閘門短路'};
 function renderWhere(inClaude, web){
   const p = $('whereAmI'), a = el('a', 'link'); p.textContent = '';
   a.target = '_blank'; a.rel = 'noopener';

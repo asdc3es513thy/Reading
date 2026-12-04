@@ -1,5 +1,5 @@
 {
   "functions": {
-    "api/ask.js": { "maxDuration": 300 }
+    "api/ask.js": { "maxDuration": 60 }
   }
 }
