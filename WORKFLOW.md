@@ -9,41 +9,33 @@
 | | Claude 版 | Vercel 網頁版 | GitHub 版 |
 |---|---|---|---|
 | 打開 | Claude app → Artifacts →「睇書記錄」 | 你的 Vercel 網址 | https://asdc3es513thy.github.io/Reading/ |
-| 答覆 | Claude 自動答覆 | Gemini Pro 自動答覆，Flash、OpenRouter、Mistral 後備（要通行碼） | 複製提問 → 自己去 AI 對話 → 貼上答覆 |
+| 答覆 | Claude 自動答覆 | Google 官方 Gemini 4 Hydrogen 單一引擎（不自動降級，要通行碼） | 複製提問 → 自己去 AI 對話 → 貼上答覆 |
 | 新書推介 | 沒有 | 有（每星期自動） | 沒有 |
 | 記錄存放 | Claude 帳戶，換裝置仍在 | 只在該裝置的瀏覽器 | 只在該裝置的瀏覽器 |
 
-- 三個版本的記錄**互不相通**，只能用「匯出／匯入備份」搬（見第七節）。
+- 三個版本的記錄**互不相通**，只能用「匯出／匯入備份」搬（見第八節）。
 - 頁底的版本號三邊相同，即代表程式已同步。
-- 答覆深度：Claude 版最深入。Vercel 版先用 Gemini Pro（`gemini-3.1-pro-preview`），額度用完或太忙改用 Gemini 3.8 Flash，再不行就 OpenRouter 免費模型（Nemotron 3.5 Super VL → Gemma 4 31B → Nemotron 3 Ultra），最後 Mistral（Large 4，再 Medium 3.5）。「全書整理」十種版式只是排版，直接用 Flash，留 Pro 額度給篩書和核對。每條記錄底的「答覆來源」顯示實際用了哪個模型；「未能使用」列出前面用不到的引擎和原因（例如 Gemini 429 額度用完）。篩書和核對會先用 Gemini 的 Google 搜尋找目錄、書評和批評，答覆下可展開「網上來源」；改用 OpenRouter 或 Mistral 時沒有搜尋。三個引擎都要求最高推理深度。中國公司的模型（DeepSeek、Qwen、GLM、Kimi、MiniMax、ERNIE 等及其衍生模型）一律不用，`openrouter/free` 會隨機路由到它們，所以也排除；環境變數列了也會被略過。
+- 答覆引擎：Claude 版最深入。Vercel 網頁版統一改用 **Google 官方 Gemini API `gemini-4-hydrogen`（Gemini 4 Hydrogen）單一引擎**（集中設定於 `api/models.js`），已移除 OpenRouter／Mistral／Groq 路由與自動降級，嚴禁靜默切換模型。「全書整理」十種版式在網頁版拆成循序 3 批（`4 + 4 + 2`），批間冷卻間隔 4 秒，避免觸發免費層每分鐘請求上限（RPM），思考深度自動調為 `MEDIUM`；篩書、核對與新書推介預設為 `XHIGH`。每條答覆下方會顯示 API 實際回傳的模型名稱（優先讀 `modelVersion`）。篩書、核對與新書推介均由後端 Stage 1 獨立檢索（Google Books / Open Library / Wikipedia / DDG+Jina / r.jina.ai）提供證據包，再交由 Gemini 4 Hydrogen 純推理整理，答覆下可展開「網上來源」。`vercel.json` 明確鎖定美國執行區域 `iad1`（避開 `hkg1`）。中國公司的模型一律不用。
 
 ---
 
 ## 二、第一次設定（只做一次，Vercel 版用）
 
 1. **取得金鑰**（金鑰不要貼在任何對話，也不要放上 GitHub；外洩了就即刻刪除、重開）：
-   - 第一引擎 Gemini（新書推介也要用）：aistudio.google.com → Get API key → Create API key。
-   - 後備 OpenRouter（香港免 VPN）：openrouter.ai → Keys → Create Key。
-   - 後備 Mistral：console.mistral.ai → API Keys → Create new key。
+   - Google 官方 Gemini API 金鑰（免費層可用，但有 RPM / 每日上限）：aistudio.google.com → Get API key → Create API key。
 2. **Vercel 加環境變數**：專案 → Settings → Environment Variables（手機版在「☰」選單內），類型揀 Secret：
-   - `OPENROUTER_API_KEY`：OpenRouter 金鑰
-   - `MISTRAL_API_KEY`：Mistral 金鑰
    - `GEMINI_API_KEY`：Gemini 金鑰
    - `APP_PASSCODE`：自訂通行碼（大細楷有分，記住它）
    - 環境揀 **Production** → Save
 3. **重新部署**：Deployments → 最新一個 → ⋯ → Redeploy，等到 Ready。
-4. **檢查**：打開 `你的網址/api/ask`，見到 `"configured":true` 即成功。
+4. **檢查**：打開 `你的網址/api/ask`，見到 `"configured":true`、`"model":"gemini-4-hydrogen"` 及 `"region":"iad1"` 即成功。
 5. **在頁面輸入通行碼**：主頁「通行碼」欄輸入一次，之後會記住。
 
 可選變數（改完要 Redeploy）：
 
 | 變數 | 作用 | 預設 |
 |---|---|---|
-| `OPENROUTER_MODELS` | OpenRouter 模型次序，逗號分隔 | `nvidia/nemotron-3.5-super-vl:free,google/gemma-4-31b-it:free,nvidia/nemotron-3-ultra-550b-a55b:free` |
-| `MISTRAL_MODELS` | Mistral 模型次序，逗號分隔 | `mistral-large-4-0,mistral-medium-3-5` |
-| `GEMINI_MODEL` | Gemini 模型次序，逗號分隔 | `gemini-3.1-pro-preview,gemini-3.8-flash` |
-| `ENGINE_ORDER` | 引擎次序，逗號分隔 | `gemini,openrouter,mistral` |
-| `GEMINI_THINKING` | 思考深度 `LOW`／`MEDIUM`／`HIGH`／`XHIGH`／`OFF` | `XHIGH` |
+| `GEMINI_THINKING` | 思考深度 `LOW`／`MEDIUM`／`HIGH`／`XHIGH`／`OFF`（不支援值如 `MINIMAL` 會自動退回預設） | `XHIGH`（全書整理用 `MEDIUM`） |
 
 ---
 
@@ -55,7 +47,7 @@
    - 基礎書（補概念）還是論點書（測試模型）？論點書問：「如果作者錯了，我會有興趣查證嗎？」
    - 證據是研究數據、個人經驗，還是只有成功案例？只有成功案例的降一級。
    - 同一主題先選一本。
-3. **篩書**：影封面、目錄或前言 → 「這一頁是」揀 **封面／目錄：篩書** → 按「篩書：核心主張＋十種視覺筆記」。不用寫重述。預設會接住自動生成「全書整理」十種版式（剔走「篩書後自動生成十種視覺筆記」就只篩書）；未齊的可在「全書整理」按「補齊餘下」。
+3. **篩書**：影封面、目錄或前言（網頁版亦可免附相片直接輸入書名／作者或書評網址作純文字篩書）→ 「這一頁是」揀 **封面／目錄：篩書** → 按「篩書：核心主張＋十種視覺筆記」。不用寫重述。預設會接住循序 3 批（`4 + 4 + 2`，批間冷卻 4 秒）自動生成「全書整理」十種版式（剔走「篩書後自動生成十種視覺筆記」就只篩書）；未齊的可在「全書整理」按「補齊餘下」。
 4. 答覆的【核心主張】【背景與批評】幫你決定讀不讀。【核心主張】另列「核心概念」（最多 5 個，不湊數），每個附操作定義、支撐哪個主張、三步深入步驟；之後同一本書的內文頁核對會自動帶入，指出該頁對應哪個概念。讀兩章仍產不出任何可測試的點，就停。
 
 ---
@@ -130,10 +122,13 @@
 | Vercel 版只見「複製提問文字並儲存」 | `/api/ask` 顯示 `"configured":false` | 檢查兩個環境變數，然後 Redeploy |
 | 「請先在上面輸入通行碼」（`no_pass`） | 通行碼欄空白 | 輸入通行碼 |
 | 「通行碼不正確」（`bad_pass`） | 與 `APP_PASSCODE` 不符 | 清空重打；忘記了就在 Vercel 改新值再 Redeploy |
-| 「網站的 AI 金鑰未設定好或已失效」（`not_configured`／`server_key`） | 金鑰缺漏、錯誤、被刪除或權限不足 | 重開金鑰，更新 Vercel 變數，Redeploy |
-| 「用量已到上限」（`rate_limited`） | 免費額度用完 | 稍後再試，或先按「只儲存」 |
+| 「網站的 AI 金鑰未設定好或已失效」（`not_configured`／`server_key`） | 金鑰缺漏、錯誤、被刪除或權限不足 | 重開 `GEMINI_API_KEY`，更新 Vercel 變數，Redeploy |
+| 「Gemini 4 Hydrogen 目前達到速率或每日免費上限…（未自動切換其他模型）」（`rate_limited`） | 免費層每分鐘或每日上限已達 | 稍後再試，或先按「只儲存」；不會靜默換模型 |
+| 「Gemini 4 Hydrogen 目前無法在此伺服器區域使用…」（`region_blocked`） | 執行區域被 Google API 阻擋（如 `hkg1`） | 確認 `vercel.json` 含 `"regions": ["iad1"]` 後重新部署 |
+| 「Gemini 4 Hydrogen 後端處理逾時…」（`server_timeout`） | 單次請求超過後端 90 秒／Vercel 120 秒上限 | 稍後再試，或先按「只儲存」；訊息會列出類型、模型、HTTP 與耗時 |
+| 「瀏覽器等待伺服器回應逾時…」（`client_timeout`） | 前端等待超過 125 秒（可能是網路不穩） | 檢查網路後再試，或先按「只儲存」 |
 | 「拒絕處理這個內容」（`refused`） | 安全過濾 | 換相片或修改文字 |
-| 答覆在中途停止 | 免費模型每次輸出有上限 | 再試一次；經常發生就在 Vercel 設 `OPENROUTER_MODELS` 換模型，或刪除 `OPENROUTER_API_KEY` 改由 Mistral 為主 |
+| 答覆在中途停止 | 單次輸出達到上限 | 再試一次 |
 | 「相片無法讀取」（`image_rejected`） | 格式問題 | 換 JPEG 或 PNG |
 | 「連線中斷」 | 網絡或伺服器問題 | 再試一次 |
 | Vercel 介面出現 security checkpoint 錯誤 | Vercel 本身的防護 | Cancel，重新整理，再到 Deployments 重新部署 |
@@ -144,12 +139,12 @@
 
 詳細守則見 [CLAUDE.md](CLAUDE.md)。
 
-1. 只改 `src/reading-log.src.html`（介面）或 `api/ask.js`（Vercel 答覆），不要手改 `index.html`、`METHOD.md`。
+1. 只改 `src/reading-log.src.html`（介面）、`api/models.js`（單一模型設定）或 `api/ask.js`（Vercel 答覆），不要手改 `index.html`、`METHOD.md`。
 2. `src/VERSION` 改為當日日期 → `python3 build.py`。
-3. `python3 tests/test_local.py` 和 `python3 tests/test_claude.py` 全部要通過；新功能要加測試（第一次需要 `npm install` 和 Python Playwright）。
+3. `node tests/api_check.mjs`、`python3 tests/test_local.py` 和 `python3 tests/test_claude.py` 全部要通過；新功能要加測試（第一次需要 `npm install` 和 Python Playwright）。
 4. Claude 版：把 `dist/reading-log.html` 發佈到原有 artifact。
 5. GitHub：commit 並推送；Vercel 會自動部署 `main`。
 6. 三邊頁底版本號必須相同。
-7. claude.ai 的 Reading Project：Claude 合併後用 Projects 工具自動覆寫同名文件（`index.html`、`api/ask.js`、`README.md`、`METHOD.md`、`CLAUDE.md`、`WORKFLOW.md`、`package.json`、`vercel.json`），不用手動上載。
+7. claude.ai 的 Reading Project：Claude 合併後用 Projects 工具自動覆寫同名文件（`index.html`、`api/models.js`、`api/ask.js`、`README.md`、`METHOD.md`、`CLAUDE.md`、`WORKFLOW.md`、`package.json`、`vercel.json`），不用手動上載。
 
 不可自行改動的定案（外觀、上載雙模式、答覆 5 節、模型卡規則、入定實驗）列在 `CLAUDE.md`；要改先問用戶。

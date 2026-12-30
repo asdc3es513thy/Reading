@@ -1,13 +1,14 @@
-// 測試 api/ask.js：用本機假 Stage 1 檢索端點與假 Gemini / Mistral / Groq / OpenRouter 伺服器（SSE），全程離線不花額度。
-// 由 tests/test_local.py 或 node tests/api_check.mjs 直接執行；輸出 JSON 結果並自我斷言核心契約。
+// 測試 api/ask.js：用本機假 Stage 1 檢索端點與假 Google Gemini API 伺服器（SSE），全程離線不花額度。
+// 驗證單一引擎架構（gemini-4-hydrogen）、無多模型降級、modelVersion 回報、區域/限流/逾時錯誤分類及 Stage 1 事實閘門。
 import assert from 'node:assert/strict';
 import http from 'node:http';
 
 const seen = [];
 let mode = 'ok';
-let s1Mode = 'rich'; // 'rich' | 'huge' | 'l0only' | 'empty' | 'ddg429' | 'serper'
+let s1Mode = 'rich'; // 'rich' | 'huge' | 'l0only' | 'empty' | 'ddg429' | 'serper' | 'serpapi' | 'l0rich'
 
-const chunk = (text, finishReason) => `data: ${JSON.stringify({candidates: [{content: {role: 'model', parts: [{text}]}, ...(finishReason ? {finishReason} : {})}]})}\r\n\r\n`;
+const chunk = (text, finishReason, modelVersion = 'gemini-4-hydrogen-20261112') =>
+  `data: ${JSON.stringify({modelVersion, candidates: [{content: {role: 'model', parts: [{text}]}, ...(finishReason ? {finishReason} : {})}]})}\r\n\r\n`;
 const safeJson = s => { try { return JSON.parse(s || '{}'); } catch (e) { return {}; } };
 
 const fake = http.createServer((req, res) => {
@@ -15,14 +16,11 @@ const fake = http.createServer((req, res) => {
   req.on('data', c => { body += c; });
   req.on('end', () => {
     const entry = {
-      title: req.headers['x-title'] || '',
-      ua: req.headers['user-agent'] || '',
       path: req.url,
       method: req.method,
-      body: safeJson(body),
+      ua: req.headers['user-agent'] || '',
       key: req.headers['x-goog-api-key'] || '',
-      serperKey: req.headers['x-api-key'] || '',
-      auth: req.headers.authorization || ''
+      body: safeJson(body)
     };
     seen.push(entry);
 
@@ -172,75 +170,36 @@ const fake = http.createServer((req, res) => {
       return res.end(`Title: 書評正文 ${target}\nURL Source: ${target}\nMarkdown Content:\n${bodyText}`);
     }
 
-    // ==================== Stage 2 假推理供應商 ====================
-    if (req.url.startsWith('/openrouter/')) {
-      if (mode === 'or429') { res.writeHead(429, {'content-type': 'application/json'}); return res.end('{"error":{"message":"Rate limit exceeded: free-models-per-day","code":429}}'); }
-      res.writeHead(200, {'content-type': 'text/event-stream'});
-      res.write(': OPENROUTER PROCESSING\n\n');
-      res.write(`data: ${JSON.stringify({choices: [{index: 0, delta: {content: '書名：《OR》'}, finish_reason: null}]})}\n\n`);
-      res.write(`data: ${JSON.stringify({choices: [{index: 0, delta: {}, finish_reason: 'stop'}]})}\n\ndata: [DONE]\n\n`);
-      return res.end();
+    // 舊供應商假端點：不應該再收到任何呼叫
+    if (/^\/(openrouter|mistral|groq)\//.test(req.url)) {
+      res.writeHead(500, {'content-type': 'application/json'});
+      return res.end('{"error":{"message":"legacy provider must never be called"}}');
     }
 
-    if (req.url.startsWith('/groq/')) {
-      if (mode === 'groq429' || mode === 'quota' || mode === 'alldown') {
-        res.writeHead(429, {'content-type': 'application/json'});
-        return res.end('{"error":{"message":"Rate limit reached for model on tokens per minute (TPM)","code":"rate_limit_exceeded"}}');
-      }
-      if (mode === 'groq_noreason' && entry.body.reasoning_effort) {
-        res.writeHead(400, {'content-type': 'application/json'});
-        return res.end('{"error":{"message":"Unrecognized request argument supplied: reasoning_effort"}}');
-      }
-      res.writeHead(200, {'content-type': 'text/event-stream'});
-      res.write(`data: ${JSON.stringify({choices: [{index: 0, delta: {content: '書名：《GQ》\n[未驗證-缺來源]'}, finish_reason: null}]})}\n\n`);
-      res.write(`data: ${JSON.stringify({choices: [{index: 0, delta: {}, finish_reason: 'stop'}]})}\n\ndata: [DONE]\n\n`);
-      return res.end();
+    // ==================== Stage 2 假 Gemini API ====================
+    if (mode === 'timeout') {
+      setTimeout(() => { try { res.writeHead(504); res.end('timeout'); } catch (e) {} }, 320);
+      return;
     }
-
-    if (req.url.startsWith('/mistral/')) {
-      if (mode === 'mitimeout') {
-        setTimeout(() => { try { res.writeHead(504); res.end('timeout'); } catch (e) {} }, 280);
-        return;
-      }
-      if (mode === 'noreason' && entry.body.reasoning_effort) { res.writeHead(400, {'content-type': 'application/json'}); return res.end('{"message":"reasoning_effort is not supported for this model"}'); }
-      if (mode === 'alldown') { res.writeHead(500, {'content-type': 'application/json'}); return res.end('{"error":{"message":"internal error"}}'); }
-      if (mode === 'ghempty') {
-        res.writeHead(200, {'content-type': 'text/event-stream'});
-        res.write(`data: ${JSON.stringify({choices: [{index: 0, delta: {}, finish_reason: 'stop'}]})}\n\ndata: [DONE]\n\n`);
-        return res.end();
-      }
-      if (mode === 'ghjson') {
-        res.writeHead(200, {'content-type': 'application/json'});
-        return res.end(JSON.stringify({choices: [{index: 0, message: {role: 'assistant', content: '書名：《JSON》'}, finish_reason: 'stop'}]}));
-      }
-      if (mode === 'ghstreamerr') {
-        res.writeHead(200, {'content-type': 'text/event-stream'});
-        res.write(`data: ${JSON.stringify({error: {code: 'server_error', message: 'stream failed'}})}\n\n`);
-        return res.end();
-      }
-      if (mode === 'gh429' || mode === 'quota_chain' || mode === 'quota') { res.writeHead(429, {'content-type': 'application/json'}); return res.end('{"error":{"code":"RateLimitReached"}}'); }
-      res.writeHead(200, {'content-type': 'text/event-stream'});
-      const d = (content, finish_reason = null) => `data: ${JSON.stringify({choices: [{index: 0, delta: content ? {content} : {}, finish_reason}]})}\n\n`;
-      res.write(d([{type: 'thinking', thinking: [{type: 'text', text: '內部思考'}]}]));
-      res.write(d([{type: 'thinking', thinking: [{type: 'text', text: '。'}]}, {type: 'text', text: '書名：《GH》\n'}]));
-      res.write(d('【核對】甲。'));
-      res.write(d('', mode === 'ghlen' ? 'length' : mode === 'ghfilter' ? 'content_filter' : 'stop'));
-      res.write('data: [DONE]\n\n');
-      return res.end();
-    }
-
-    // Gemini 模擬端點
-    if (mode === 'quota' || mode === 'quota_chain') {
+    if (mode === 'quota') {
       res.writeHead(429, {'content-type': 'application/json'});
       return res.end(JSON.stringify({error: {code: 429, message: 'You exceeded your current quota, please check your plan.', status: 'RESOURCE_EXHAUSTED'}}));
     }
-    if (mode === 'alldown' || (mode === 'pro503' && req.url.includes('gemini-3.1-pro-preview'))) {
+    if (mode === '503') {
       res.writeHead(503, {'content-type': 'application/json'});
       return res.end(JSON.stringify({error: {code: 503, message: 'The model is overloaded. Please try again later.', status: 'UNAVAILABLE'}}));
     }
-    if (mode === 'nopro' && req.url.includes('gemini-3.1-pro-preview')) {
+    if (mode === '404') {
       res.writeHead(404, {'content-type': 'application/json'});
-      return res.end(JSON.stringify({error: {code: 404, message: 'models/gemini-3.1-pro-preview is not found', status: 'NOT_FOUND'}}));
+      return res.end(JSON.stringify({error: {code: 404, message: 'models/gemini-4-hydrogen is not found', status: 'NOT_FOUND'}}));
+    }
+    if (mode === 'region') {
+      res.writeHead(400, {'content-type': 'application/json'});
+      return res.end(JSON.stringify({error: {code: 400, message: 'User location is not supported for the API use.', status: 'FAILED_PRECONDITION'}}));
+    }
+    if (mode === 'region403') {
+      res.writeHead(403, {'content-type': 'application/json'});
+      return res.end(JSON.stringify({error: {code: 403, message: 'This API is not available in your country.', status: 'PERMISSION_DENIED'}}));
     }
     if (mode === 'nothink' && entry.body.generationConfig?.thinkingConfig) {
       res.writeHead(400, {'content-type': 'application/json'});
@@ -248,8 +207,9 @@ const fake = http.createServer((req, res) => {
     }
     res.writeHead(200, {'content-type': 'text/event-stream'});
     if (mode === 'blocked') { res.write(chunk('', 'SAFETY')); return res.end(); }
+    if (mode === 'empty') { res.write(chunk('', 'STOP')); return res.end(); }
     res.write(chunk('書名：《測試》\n'));
-    res.write(chunk('【核對】一。', mode === 'long' ? 'MAX_TOKENS' : 'STOP'));
+    res.write(chunk('【核對】一。[未驗證-缺來源]', mode === 'long' ? 'MAX_TOKENS' : 'STOP'));
     res.end();
   });
 });
@@ -266,7 +226,7 @@ process.env.SERPER_URL = `${base}/serper`;
 process.env.SERPAPI_URL = `${base}/serpapi`;
 process.env.JINA_BASE_URL = `${base}/jina/`;
 
-for (const k of ['GEMINI_API_KEY', 'MISTRAL_API_KEY', 'GROQ_API_KEY', 'OPENROUTER_API_KEY', 'GOOGLE_BOOKS_API_KEY', 'SERPER_API_KEY', 'SERPAPI_API_KEY', 'ENGINE_ORDER', 'APP_PASSCODE']) {
+for (const k of ['GEMINI_API_KEY', 'GEMINI_MODEL', 'GEMINI_THINKING', 'MISTRAL_API_KEY', 'GROQ_API_KEY', 'OPENROUTER_API_KEY', 'GOOGLE_BOOKS_API_KEY', 'SERPER_API_KEY', 'SERPAPI_API_KEY', 'ENGINE_ORDER', 'APP_PASSCODE', 'PROVIDER_TIMEOUT_MS']) {
   delete process.env[k];
 }
 
@@ -279,23 +239,40 @@ const post = body => api.POST(new Request('http://x/api/ask', {method: 'POST', b
 const readLines = async res => (await res.text()).trim().split('\n').map(l => JSON.parse(l));
 const last = async b => readLines(await post(b));
 
+// 1. 即使存在舊引擎 Key，缺 GEMINI_API_KEY 仍回傳未設定（單一引擎原則）
+process.env.OPENROUTER_API_KEY = 'or-ignored';
+process.env.MISTRAL_API_KEY = 'mi-ignored';
+process.env.GROQ_API_KEY = 'gq-ignored';
+process.env.APP_PASSCODE = ' secret\n';
+out.unconfiguredOnlyLegacyGet = (await api.GET().json()).configured;
+out.unconfiguredOnlyLegacyPost = (await post({pass: 'secret', prompt: 'p'})).status;
+
+delete process.env.APP_PASSCODE;
 out.unconfiguredGet = (await api.GET().json()).configured;
 out.unconfiguredPost = (await post({pass: 'x', prompt: 'p'})).status;
 
+// 2. 啟用 GEMINI_API_KEY（同時保留舊引擎與錯誤模型覆寫變數，確認全部被忽略）
 process.env.GEMINI_API_KEY = 'test-key';
 process.env.APP_PASSCODE = ' secret\n';
+process.env.ENGINE_ORDER = 'openrouter,mistral,groq,gemini';
+process.env.GEMINI_MODEL = 'z-ai/glm-5.3';
+process.env.OPENROUTER_URL = `${base}/openrouter/chat/completions`;
+process.env.MISTRAL_URL = `${base}/mistral/chat/completions`;
+process.env.GROQ_URL = `${base}/groq/chat/completions`;
+
 const cfgJson = await api.GET().json();
-out.configuredGet = cfgJson.configured;
-out.maxDuration = cfgJson.maxDuration;
+out.cfg = cfgJson;
 out.wrongPass = (await post({pass: 'nope', prompt: 'p'})).status;
 out.noPrompt = (await post({pass: 'secret', prompt: ''})).status;
 out.tooMany = (await post({pass: 'secret', prompt: 'p', images: Array(5).fill({type: 'image/png', data: 'AA=='})})).status;
 out.badType = (await post({pass: 'secret', prompt: 'p', images: [{type: 'image/gif', data: 'AA=='}]})).status;
 
+// 3. 正常附圖串流請求：先送 thinking 狀態、再串流文字、回報真實 modelVersion
 const r = await post({pass: 'secret', prompt: '提問', images: [{type: 'image/png', data: 'AAAA'}]});
 out.okStatus = r.status;
 out.okHeaders = {
   tier: r.headers.get('x-retrieval-tier'),
+  pool: r.headers.get('x-provider-pool'),
   provider: r.headers.get('x-reasoning-provider'),
   model: r.headers.get('x-reasoning-model')
 };
@@ -306,163 +283,67 @@ out.key = req.key;
 out.parts = (req.body.contents || [{}])[0].parts;
 out.config = req.body.generationConfig;
 
+// 4. GEMINI_THINKING=MINIMAL 安全退回 XHIGH（Hydrogen 不支援 MINIMAL）
+process.env.GEMINI_THINKING = 'MINIMAL';
+let b0 = seen.length;
+await (await post({pass: 'secret', prompt: 'p'})).text();
+out.minimalConfig = (seen[b0] && seen[b0].body.generationConfig) || {};
+delete process.env.GEMINI_THINKING;
+
+// 5. light: true（十種視覺筆記）仍呼叫 gemini-4-hydrogen，改用 MEDIUM + 32768
+b0 = seen.length;
+const lightLines = await last({pass: 'secret', prompt: '整理提問', light: true});
+out.lightReq = {path: seen[b0]?.path || '', config: seen[b0]?.body.generationConfig || {}, done: lightLines.pop()};
+
+// 6. 截短 / 安全封鎖 / 空回覆 / nothink 同模型重試
 mode = 'long';
 out.long = (await last({pass: 'secret', prompt: 'p'})).pop();
+mode = 'blocked';
+out.blocked = (await last({pass: 'secret', prompt: 'p'})).pop();
+mode = 'empty';
+out.empty = (await last({pass: 'secret', prompt: 'p'})).pop();
 mode = 'nothink';
+b0 = seen.length;
 out.nothink = (await last({pass: 'secret', prompt: 'p'})).pop();
-mode = 'nopro';
-const before = seen.length;
-out.nopro = (await last({pass: 'secret', prompt: 'p'})).pop();
-out.noproPaths = seen.slice(before).map(x => x.path);
-mode = 'pro503';
-out.pro503 = (await last({pass: 'secret', prompt: 'p'})).pop();
+out.nothinkPaths = seen.slice(b0).map(x => x.path);
 
-// search=true 時：Gemini 絕不綁定 googleSearch（tools 為 null），改由 Stage 1 獨立檢索注入證據並對來源去重
+// 7. 錯誤透明度與零降級（429 / 503 / 404 / region 400 / region 403 / timeout）
+const errCheck = async (m, extraEnv = {}) => {
+  mode = m;
+  for (const [k, v] of Object.entries(extraEnv)) process.env[k] = v;
+  const start = seen.length;
+  const lines = await last({pass: 'secret', prompt: 'p'});
+  for (const k of Object.keys(extraEnv)) delete process.env[k];
+  return {
+    last: lines[lines.length - 1],
+    llmCalls: seen.slice(start).filter(x => isLlmPath(x.path)).length,
+    nonGemini: seen.slice(start).filter(x => /^\/(openrouter|mistral|groq)\//.test(x.path)).length
+  };
+};
+out.quota = await errCheck('quota');
+out.err503 = await errCheck('503');
+out.err404 = await errCheck('404');
+out.region400 = await errCheck('region');
+out.region403 = await errCheck('region403');
+out.timeout = await errCheck('timeout', {PROVIDER_TIMEOUT_MS: '120'});
+
+// ==================== Stage 1 專項驗證 ====================
 mode = 'ok';
+
+// 8. 檢索與推理解耦：Gemini 絕不綁定 googleSearch（tools 為 null）
 s1Mode = 'rich';
 const b2 = seen.length;
 const srRes = await post({pass: 'secret', prompt: '《刻意練習》提問', search: true});
-out.searchHeaders = {
-  tier: srRes.headers.get('x-retrieval-tier'),
-  provider: srRes.headers.get('x-reasoning-provider')
-};
+out.searchHeaders = {tier: srRes.headers.get('x-retrieval-tier'), provider: srRes.headers.get('x-reasoning-provider')};
 out.search = (await readLines(srRes)).pop();
 const srLlm = seen.slice(b2).find(x => isLlmPath(x.path));
 out.searchTools = (srLlm && srLlm.body.tools) || null;
 out.plainTools = seen[0].body.tools || null;
 out.openlibUa = (seen.slice(b2).find(x => x.path.startsWith('/openlib')) || {}).ua || '';
 
-mode = 'ok';
-let bl = seen.length;
-await (await post({pass: 'secret', prompt: 'p', light: true})).text();
-out.lightPath = seen[bl] ? seen[bl].path : '';
-mode = 'blocked';
-out.blocked = (await last({pass: 'secret', prompt: 'p'})).pop();
-
-// ---- Mistral 做主引擎，Gemini 做後備（用 ENGINE_ORDER 指定次序，缺 GROQ/OPENROUTER Key 靜默跳過）----
-process.env.ENGINE_ORDER = 'openrouter,mistral,gemini';
-process.env.MISTRAL_API_KEY = 'mi-test';
-process.env.MISTRAL_URL = `${base}/mistral/chat/completions`;
-out.ghGet = await api.GET().json();
-mode = 'gh';
-let b3 = seen.length;
-out.gh = await last({pass: 'secret', prompt: '提問', images: [{type: 'image/png', data: 'AAAA'}]});
-out.ghReq = seen.slice(b3).map(x => ({path: x.path, auth: x.auth, model: x.body.model, stream: x.body.stream, effort: x.body.reasoning_effort, content: x.body.messages && x.body.messages[0].content}));
-mode = 'gh429';
-b3 = seen.length;
-out.ghFallback = (await last({pass: 'secret', prompt: 'p'})).pop();
-out.ghFallbackPaths = seen.slice(b3).map(x => x.path.split('?')[0] + (x.body.model ? ' ' + x.body.model : ''));
-mode = 'ghlen';
-out.ghLen = (await last({pass: 'secret', prompt: 'p'})).pop();
-mode = 'ghfilter';
-out.ghFilter = (await last({pass: 'secret', prompt: 'p'})).pop();
-
-// Stage 1 獨立檢索下，即使 ENGINE_ORDER 把 Mistral 排第一，Mistral 也能直接收到同樣的 Stage 1 證據包完成回答（不再硬綁 Gemini）
-mode = 'gh';
-s1Mode = 'rich';
-b3 = seen.length;
-out.searchBoth = (await last({pass: 'secret', prompt: '《刻意練習》提問', search: true})).pop();
-out.searchBothFirst = seen.slice(b3).find(x => isLlmPath(x.path)).path.split('?')[0];
-
-mode = 'ghstreamerr';
-out.ghStreamErr = (await last({pass: 'secret', prompt: 'p'})).pop();
-mode = 'noreason';
-let b4 = seen.length;
-out.noReason = (await last({pass: 'secret', prompt: 'p'})).pop();
-out.noReasonReq = seen.slice(b4).map(x => String(x.body.reasoning_effort));
-mode = 'ghempty';
-out.ghEmpty = (await last({pass: 'secret', prompt: 'p'})).pop();
-mode = 'ghjson';
-out.ghJson = await last({pass: 'secret', prompt: 'p'});
-mode = 'alldown';
-out.allDown = (await last({pass: 'secret', prompt: 'p'})).pop();
-delete process.env.MISTRAL_API_KEY;
-mode = 'quota';
-out.quota = (await last({pass: 'secret', prompt: 'p'})).pop();
-process.env.MISTRAL_API_KEY = 'mi-test';
-
-// ---- OpenRouter 做主引擎 ----
-process.env.OPENROUTER_API_KEY = 'or-test';
-process.env.OPENROUTER_URL = `${base}/openrouter/chat/completions`;
-out.orGet = (await api.GET().json()).providers;
-mode = 'or';
-b4 = seen.length;
-out.or = await last({pass: 'secret', prompt: '提問', images: [{type: 'image/png', data: 'AAAA'}]});
-out.orReq = seen.slice(b4).map(x => ({path: x.path, auth: x.auth, title: x.title, model: x.body.model, reasoning: x.body.reasoning, content: x.body.messages && x.body.messages[0].content}));
-mode = 'or429';
-b4 = seen.length;
-out.or429 = (await last({pass: 'secret', prompt: 'p'})).pop();
-out.or429Models = seen.slice(b4).map(x => x.body.model || x.path.split('?')[0]);
-
-// 環境變數列了中國模型也會略過（含 Groq）
-process.env.GROQ_API_KEY = 'gq-test';
-process.env.GROQ_URL = `${base}/groq/chat/completions`;
-process.env.ENGINE_ORDER = 'openrouter,mistral,groq,gemini';
-process.env.OPENROUTER_MODELS = 'deepseek/deepseek-v4:free,qwen/qwen3.8-27b:free,openrouter/free,baidu/ernie-5.5-flash-preview:free,z-ai/glm-5.3,moonshotai/kimi-k3,google/gemma-4-31b-it:free';
-process.env.MISTRAL_MODELS = 'zai-glm-5-3,mistral-large-4-0';
-process.env.GROQ_MODELS = 'deepseek-r1-distill-llama-70b,qwen-qwq-32b,openai/gpt-oss-120b';
-b4 = seen.length;
-await last({pass: 'secret', prompt: 'p'});
-out.filtered = seen.slice(b4).map(x => x.body.model || 'gemini');
-delete process.env.OPENROUTER_MODELS;
-delete process.env.MISTRAL_MODELS;
-delete process.env.GROQ_MODELS;
-
-// ---- 預設次序：ORDER_DEFAULT = gemini,mistral,groq,openrouter ----
-delete process.env.ENGINE_ORDER;
-out.defaultOrder = (await api.GET().json()).providers;
-delete process.env.GROQ_API_KEY;
-out.defaultOrderNoGroq = (await api.GET().json()).providers;
-process.env.GROQ_API_KEY = 'gq-test';
-
-mode = 'ok';
-b4 = seen.length;
-out.defaultFirst = (await last({pass: 'secret', prompt: 'p'})).pop();
-out.defaultFirstPath = seen[b4].path.split('?')[0];
-
-// Gemini 429 + Mistral 429 → 自動切換到第 3 順位 Groq（並將短橫線正規化為長破折號 [未驗證—缺來源]）
-mode = 'quota_chain';
-b4 = seen.length;
-const gqLines = await last({pass: 'secret', prompt: 'p'});
-out.groqFallbackText = gqLines.map(x => x.t || '').join('');
-out.groqFallback = gqLines.pop();
-out.groqFallbackPaths = seen.slice(b4).map(x => x.body.model || x.path.split('?')[0]);
-
-// Gemini 429 + Mistral 429 + Groq 429 → 自動切換到第 4 順位 OpenRouter
-mode = 'quota';
-b4 = seen.length;
-out.geminiQuota = (await last({pass: 'secret', prompt: 'p'})).pop();
-out.geminiQuotaPaths = seen.slice(b4).map(x => x.body.model || x.path.split('?')[0]);
-
-// Stage 1 檢索後，Gemini / Mistral / Groq 全部 429 時，OpenRouter 收到完整 FALLBACK_CHECK ＋ Stage 1 [已檢索確認] 證據包
-s1Mode = 'rich';
-b4 = seen.length;
-out.searchFallback = (await last({pass: 'secret', prompt: '《刻意練習》提問', search: true})).pop();
-const orq = seen.slice(b4).find(x => x.path.startsWith('/openrouter/'));
-out.searchFallbackPrompt = orq ? orq.body.messages[0].content.slice(-1)[0].text : '';
-
-// light=true 視覺筆記：後備引擎不加 FALLBACK_CHECK，也不跑外部 Stage 1 搜尋
-b4 = seen.length;
-out.lightFallback = (await last({pass: 'secret', prompt: '整理提問', light: true})).pop();
-const lorq = seen.slice(b4).find(x => x.path.startsWith('/openrouter/'));
-out.lightFallbackPrompt = lorq ? lorq.body.messages[0].content.slice(-1)[0].text : '';
-
-// 逾時自動切換：Mistral 逾時（280ms > 120ms）→ 自動切去 Groq
-process.env.ENGINE_ORDER = 'mistral,groq';
-process.env.PROVIDER_TIMEOUT_MS = '120';
-mode = 'mitimeout';
-const toRes = await post({pass: 'secret', prompt: 'p'});
-out.timeoutHeaderProvider = toRes.headers.get('x-reasoning-provider');
-out.timeoutFallback = (await readLines(toRes)).pop();
-delete process.env.PROVIDER_TIMEOUT_MS;
-delete process.env.ENGINE_ORDER;
-
-// ==================== Stage 1 專項驗證 ====================
-mode = 'ok';
-
-// 1. 零來源確定性短路（short_circuit）：不呼叫任何 Stage 2 LLM，直接回傳 [未驗證—缺來源]
+// 9. 零來源確定性短路（short_circuit）
 s1Mode = 'empty';
-b4 = seen.length;
+let b4 = seen.length;
 const scRes = await post({pass: 'secret', prompt: '請分析《不存在的量子煉金術2099》的核心主張', search: true});
 const scLines = await readLines(scRes);
 out.shortCircuit = {
@@ -474,7 +355,7 @@ out.shortCircuit = {
   s1Calls: seen.slice(b4).filter(x => isStage1Path(x.path)).length
 };
 
-// 2. 分流 A（user_text）：足夠長度的貼入原文或附圖跳過外部搜尋，標 [讀者貼入原文]
+// 10. 分流 A（user_text）
 s1Mode = 'rich';
 b4 = seen.length;
 const longUserText = '刻意練習的核心不是單純重複一萬小時，而是處於學習區、具備明確具體目標、即時回饋與高強度專注，藉由不斷修正錯誤建立高品質心理表徵。'.repeat(4);
@@ -488,7 +369,7 @@ out.userTextBranch = {
   sentPrompt: utLlm ? utLlm.body.contents[0].parts.slice(-1)[0].text : ''
 };
 
-// 3. 分流 B（url_jina）：輸入含 https:// 書評網址時經 r.jina.ai 擷取正文並標註 [已檢索確認]
+// 11. 分流 B（url_jina）
 b4 = seen.length;
 const urlRes = await post({pass: 'secret', prompt: '請核對這篇書評 https://example.com/book-review-abc', search: true});
 const urlLines = await readLines(urlRes);
@@ -500,7 +381,7 @@ out.urlJinaBranch = {
   sentPrompt: urlLlm ? urlLlm.body.contents[0].parts.slice(-1)[0].text : ''
 };
 
-// 4. L0 + L1 超長來源硬壓縮：證據包嚴格截斷於 <= 3,500 字元
+// 12. 證據包硬壓縮 <= 3,500 字元
 s1Mode = 'huge';
 b4 = seen.length;
 const hugeRes = await post({pass: 'secret', prompt: '《刻意練習》提問與批評', search: true});
@@ -519,7 +400,7 @@ out.evidenceCompression = {
   hasRefusalRule: evidencePack.includes('[未驗證—缺來源]')
 };
 
-// 5. 僅命中 L0（L1 無結果或被限流）：注入 L0 書目並強制其餘標 [未驗證—缺來源] 及提示補拍目錄／貼書評網址
+// 13. 僅命中 L0
 s1Mode = 'l0only';
 b4 = seen.length;
 const l0Res = await post({pass: 'secret', prompt: '《刻意練習》提問', search: true});
@@ -531,7 +412,7 @@ out.l0OnlyGate = {
   sentPrompt: l0Llm ? l0Llm.body.contents[0].parts.slice(-1)[0].text : ''
 };
 
-// 6. DDG 429 / 驗證碼封鎖時靜默放棄不拋錯，平滑退回 L0；以及可選 SERPER_API_KEY 優先使用
+// 14. DDG 429 降級與 SERPER 優先
 s1Mode = 'ddg429';
 const ddg429Lines = await last({pass: 'secret', prompt: '《刻意練習》提問', search: true});
 out.ddgBlockedGraceful = ddg429Lines[ddg429Lines.length - 1];
@@ -542,7 +423,7 @@ const spLines = await last({pass: 'secret', prompt: '《刻意練習》提問', 
 out.serperPreferred = spLines[spLines.length - 1];
 delete process.env.SERPER_API_KEY;
 
-// 7. L0 已足夠深厚（>= 1,200 字）時，條件式跳過 L1（不查 DDG / Jina），但仍硬截斷於 <= 3,500 字元
+// 15. L0 資訊充足跳過 L1
 s1Mode = 'l0rich';
 b4 = seen.length;
 const l0rRes = await post({pass: 'secret', prompt: '《刻意練習》提問', search: true});
@@ -553,11 +434,10 @@ out.l0RichSkipL1 = {
   evidenceChars: l0rLines[l0rLines.length - 1].debug.evidenceChars
 };
 
-// 8. 區分模式 A（內文頁圖片 → 跳過網頁搜尋）與模式 B（僅拍封面的篩書圖片＋附帶書名 → 走 L0＋SerpApi / DDG+Jina 補證據包）
+// 16. 模式 A（內文頁圖片跳過搜尋）vs 模式 B（封面補位 / 未填不誤搜 / 零命中保留圖片 / 純文字篩書）
 s1Mode = 'serpapi';
 process.env.SERPAPI_API_KEY = 'sa-test';
 
-// 8a. 模式 A（內文頁圖片）：即使帶有上一張書名或 query，仍嚴格跳過外部搜尋，只用 [讀者貼入原文]
 b4 = seen.length;
 const maPrompt = '你是閱讀協作者\n上一張圖的書名：刻意練習；章節：第一章\n這是內文頁。用戶已合上書，先自己寫了重述：\n「練習需要即時回饋與明確目標。」\n開頭五行固定格式，每行一項：';
 const maRes = await post({pass: 'secret', prompt: maPrompt, images: [{type: 'image/png', data: 'AAAA'}], search: true, mode: 'A', query: '刻意練習'});
@@ -570,7 +450,6 @@ out.modeAImageSkip = {
   sentPrompt: maLlm ? maLlm.body.contents[0].parts.slice(-1)[0].text : ''
 };
 
-// 8b. 模式 B（僅拍封面圖片＋前端同時送出 query 書名，配置 SERPAPI_API_KEY）：走 L0＋SerpApi＋Jina 補齊證據包，並同時保留封面圖送入 Stage 2
 b4 = seen.length;
 const mbPrompt = '你是閱讀協作者\n上一張圖的書名：舊書甲；章節：沒有\n這是封面、目錄或前言，用途是篩書。用戶未讀內文，沒有重述。\n用戶指明的篩書書名／線索：刻意練習\n開頭三行固定格式，每行一項：';
 const mbRes = await post({pass: 'secret', prompt: mbPrompt, images: [{type: 'image/png', data: 'AAAA'}], search: true, mode: 'B', query: '刻意練習'});
@@ -586,7 +465,6 @@ out.modeBCoverSerpApi = {
 };
 delete process.env.SERPAPI_API_KEY;
 
-// 8c. 模式 B（無付費搜尋 Key，僅靠提示詞「用戶指明的篩書書名／線索」）：自動走免 Key L0＋DDG＋Jina 補齊證據包
 s1Mode = 'rich';
 b4 = seen.length;
 const mbDdgRes = await post({pass: 'secret', prompt: mbPrompt, images: [{type: 'image/png', data: 'AAAA'}], search: true});
@@ -595,7 +473,20 @@ out.modeBCoverPromptHint = {
   done: (await readLines(mbDdgRes)).pop()
 };
 
-// 8d. 模式 B（拍詳細目錄但未填本次書名，且存在「上一張圖的書名：刻意練習」）：絕不誤搜上一本書，直接走 user_text 分析附圖
+// 純文字模式 B（不附圖片，僅填書名）
+b4 = seen.length;
+const mbTextRes = await post({pass: 'secret', prompt: mbPrompt, images: [], search: true, mode: 'B', query: '刻意練習'});
+const mbTextLines = await readLines(mbTextRes);
+const mbTextLlm = seen.slice(b4).find(x => isLlmPath(x.path));
+const mbTextParts = mbTextLlm ? mbTextLlm.body.contents[0].parts : [];
+out.modeBTextOnly = {
+  tierHeader: mbTextRes.headers.get('x-retrieval-tier'),
+  llmCalls: seen.slice(b4).filter(x => isLlmPath(x.path)).length,
+  hasInlineImage: mbTextParts.some(p => !!p.inlineData),
+  sentPrompt: mbTextParts.length ? mbTextParts[mbTextParts.length - 1].text : '',
+  done: mbTextLines[mbTextLines.length - 1]
+};
+
 b4 = seen.length;
 const mbNoTitlePrompt = '你是閱讀協作者\n上一張圖的書名：刻意練習；章節：第一章\n這是封面、目錄或前言，用途是篩書。用戶未讀內文，沒有重述。\n開頭三行固定格式，每行一項：';
 const mbNoTitleRes = await post({pass: 'secret', prompt: mbNoTitlePrompt, images: [{type: 'image/png', data: 'AAAA'}], search: true, mode: 'B'});
@@ -605,7 +496,6 @@ out.modeBNoTitleNoLeak = {
   s1Calls: seen.slice(b4).filter(x => isStage1Path(x.path)).length
 };
 
-// 8e. 模式 B（拍封面＋附書名，但外部檢索全數零命中）：不觸發 short_circuit 丟棄圖片，平滑退回 user_text 交 Stage 2 讀圖
 s1Mode = 'empty';
 b4 = seen.length;
 const mbMissRes = await post({pass: 'secret', prompt: mbPrompt, images: [{type: 'image/png', data: 'AAAA'}], search: true, mode: 'B', query: '不存在的冷門自費出版2099'});
@@ -616,18 +506,88 @@ out.modeBCoverMissFallback = {
   done: mbMissLines[mbMissLines.length - 1]
 };
 
-delete process.env.OPENROUTER_API_KEY;
-delete process.env.GROQ_API_KEY;
-delete process.env.GEMINI_API_KEY;
-out.ghOnlyGet = (await api.GET().json()).providers;
+// 全域確認：整個測試過程中絕對沒有打過任何舊供應商端點
+out.legacyCalls = seen.filter(x => /^\/(openrouter|mistral|groq)\//.test(x.path)).length;
 
 fake.close();
 
-// 執行獨立執行的核心斷言（確保單獨跑 node tests/api_check.mjs 亦直接驗證所有關鍵不變量）
-assert.equal(out.maxDuration, 60);
+// 核心斷言
+assert.equal(out.unconfiguredOnlyLegacyGet, false);
+assert.equal(out.unconfiguredOnlyLegacyPost, 503);
+assert.equal(out.unconfiguredGet, false);
+assert.equal(out.unconfiguredPost, 503);
+assert.equal(out.cfg.configured, true);
+assert.deepEqual(out.cfg.providers, ['gemini']);
+assert.equal(out.cfg.model, 'gemini-4-hydrogen');
+assert.equal(out.cfg.modelName, 'Gemini 4 Hydrogen');
+assert.equal(out.cfg.region, 'iad1');
+assert.equal(out.cfg.maxDuration, 120);
+assert.equal(out.cfg.serverTimeoutMs, 90000);
+assert.equal(out.cfg.fetchTimeoutMs, 125000);
+assert.equal(out.cfg.digestBatchSize, 4);
+assert.equal(out.cfg.digestGapMs, 4000);
+assert.equal(out.wrongPass, 401);
+assert.equal(out.noPrompt, 400);
+assert.equal(out.tooMany, 413);
+assert.equal(out.badType, 400);
+assert.equal(out.okStatus, 200);
+assert.deepEqual(out.okHeaders, {tier: 'user_text', pool: 'gemini', provider: 'gemini', model: 'gemini-4-hydrogen'});
+assert.deepEqual(out.lines[0], {status: 'thinking', model: 'gemini-4-hydrogen'});
+assert.ok(out.path.includes('gemini-4-hydrogen:streamGenerateContent'));
+assert.equal(out.key, 'test-key');
+assert.deepEqual(out.config.thinkingConfig, {thinkingLevel: 'XHIGH'});
+assert.equal(out.config.maxOutputTokens, 65536);
+assert.equal(out.lines.at(-1).done, true);
+assert.equal(out.lines.at(-1).provider, 'gemini');
+assert.equal(out.lines.at(-1).model, 'gemini-4-hydrogen-20261112');
+assert.equal(out.lines.at(-1).requestedModel, 'gemini-4-hydrogen');
+assert.deepEqual(out.lines.at(-1).skipped, []);
+assert.ok(out.lines.map(x => x.t || '').join('').includes('[未驗證—缺來源]'));
+assert.deepEqual(out.minimalConfig.thinkingConfig, {thinkingLevel: 'XHIGH'});
+assert.ok(out.lightReq.path.includes('gemini-4-hydrogen:streamGenerateContent'));
+assert.deepEqual(out.lightReq.config.thinkingConfig, {thinkingLevel: 'MEDIUM'});
+assert.equal(out.lightReq.config.maxOutputTokens, 32768);
+assert.equal(out.long.truncated, true);
+assert.equal(out.long.stop, 'MAX_TOKENS');
+assert.equal(out.blocked.error, 'refused');
+assert.equal(out.empty.error, 'upstream');
+assert.equal(out.nothink.done, true);
+assert.equal(out.nothinkPaths.length, 2);
+assert.ok(out.nothinkPaths.every(p => p.includes('gemini-4-hydrogen:streamGenerateContent')));
+assert.equal(out.quota.last.error, 'rate_limited');
+assert.equal(out.quota.last.model, 'gemini-4-hydrogen');
+assert.equal(out.quota.last.status, 429);
+assert.equal(typeof out.quota.last.elapsedMs, 'number');
+assert.equal(out.quota.llmCalls, 1);
+assert.equal(out.err503.last.error, 'upstream');
+assert.equal(out.err503.last.model, 'gemini-4-hydrogen');
+assert.equal(out.err503.last.status, 503);
+assert.equal(typeof out.err503.last.elapsedMs, 'number');
+assert.equal(out.err503.llmCalls, 1);
+assert.equal(out.err404.last.error, 'model_unavailable');
+assert.equal(out.err404.last.model, 'gemini-4-hydrogen');
+assert.equal(out.err404.last.status, 404);
+assert.equal(typeof out.err404.last.elapsedMs, 'number');
+assert.equal(out.err404.llmCalls, 1);
+assert.equal(out.region400.last.error, 'region_blocked');
+assert.equal(out.region400.last.model, 'gemini-4-hydrogen');
+assert.equal(out.region400.last.status, 400);
+assert.equal(typeof out.region400.last.elapsedMs, 'number');
+assert.equal(out.region400.llmCalls, 1);
+assert.equal(out.region403.last.error, 'region_blocked');
+assert.equal(out.region403.last.model, 'gemini-4-hydrogen');
+assert.equal(out.region403.last.status, 403);
+assert.equal(typeof out.region403.last.elapsedMs, 'number');
+assert.equal(out.region403.llmCalls, 1);
+assert.equal(out.timeout.last.error, 'server_timeout');
+assert.equal(out.timeout.last.model, 'gemini-4-hydrogen');
+assert.equal(out.timeout.last.status, 504);
+assert.equal(typeof out.timeout.last.elapsedMs, 'number');
+assert.ok(!String(out.timeout.last.detail || '').includes('This operation was aborted'));
+assert.equal(out.timeout.llmCalls, 1);
+assert.equal(out.legacyCalls, 0);
 assert.equal(out.searchTools, null);
-assert.deepEqual(out.defaultOrder, ['gemini', 'mistral', 'groq', 'openrouter']);
-assert.deepEqual(out.defaultOrderNoGroq, ['gemini', 'mistral', 'openrouter']);
+assert.equal(out.plainTools, null);
 assert.equal(out.shortCircuit.tierHeader, 'short_circuit');
 assert.equal(out.shortCircuit.providerHeader, 'none');
 assert.equal(out.shortCircuit.llmCalls, 0);
@@ -655,10 +615,13 @@ assert.equal(out.modeBCoverSerpApi.serpApiCalled, true);
 assert.equal(out.modeBCoverSerpApi.hasInlineImage, true);
 assert.ok(out.modeBCoverSerpApi.sentPrompt.includes('[已檢索確認]'));
 assert.equal(out.modeBCoverPromptHint.tierHeader, 'cover+L0+L1(ddg+jina)');
+assert.equal(out.modeBTextOnly.tierHeader, 'L0+L1(ddg+jina)');
+assert.equal(out.modeBTextOnly.llmCalls, 1);
+assert.equal(out.modeBTextOnly.hasInlineImage, false);
+assert.ok(out.modeBTextOnly.sentPrompt.includes('[已檢索確認]'));
 assert.equal(out.modeBNoTitleNoLeak.tierHeader, 'user_text');
 assert.equal(out.modeBNoTitleNoLeak.s1Calls, 0);
 assert.equal(out.modeBCoverMissFallback.tierHeader, 'user_text');
 assert.equal(out.modeBCoverMissFallback.llmCalls, 1);
-assert.ok(out.groqFallbackText.includes('[未驗證—缺來源]'));
 
 console.log(JSON.stringify(out));

@@ -1,5 +1,5 @@
-// Vercel 函數：Stage 1（零成本獨立檢索）→ Stage 2（純推理備援池：Gemini → Mistral → Groq → OpenRouter）。
-// 1. 徹底剝離模型內建搜尋（Gemini 不綁定 googleSearch），所有 Stage 2 模型只跑純推理，共用同一份 Stage 1 證據包。
+// Vercel 函數：Stage 1（零成本獨立檢索）→ Stage 2（單一引擎：Google 官方 API Gemini 4 Hydrogen，無多模型路由或自動降級）。
+// 1. 徹底剝離模型內建搜尋（不綁定 googleSearch），只跑純推理，共用同一份 Stage 1 證據包。
 // 2. Stage 1 管線（全程免付費搜尋 Key）：
 //    - 分流 A（user_text）：內文頁圖片（模式 A）、未附書名之目錄圖片或足夠長度貼入原文，跳過外部網頁搜尋，標記 [讀者貼入原文] 直入 Stage 2。
 //    - 模式 B 封面篩書補位（cover+L0+L1）：僅拍封面的篩書圖片（模式 B）若附帶書名／作者文字（body.query 或提示詞指明），允許走 L0 ＋ L1（Serper / SerpApi / DDG+Jina）補齊 [已檢索確認] 證據包；若外部零命中則退回 user_text 保留圖片分析。
@@ -8,21 +8,11 @@
 //    - L1 網頁補位層（條件觸發，4.5 秒逾時）：L0 不足以支撐深層推理時觸發；優先 SERPER_API_KEY / SERPAPI_API_KEY，預設免 Key 查 DuckDuckGo HTML 再用 r.jina.ai 抓前 1–2 篇書評正文；限流或逾時靜默放棄。
 // 3. 確定性事實閘門：無原文/圖片且 Stage 1 零命中時，後端直接回傳 [未驗證—缺來源] 硬拒答（short_circuit），絕不呼叫 Stage 2；僅命中 L0 時強制只輸出已確認書目與附圖可見原文，其餘標 [未驗證—缺來源]；證據包去重編號後硬截斷於 3,500 字元內。
 import {GoogleGenAI, ApiError} from '@google/genai';
+import {GEMINI_MODEL, VERCEL_REGION, assertAllowedModel} from './models.js';
 
-export const maxDuration = 60;
+assertAllowedModel(GEMINI_MODEL.id);
 
-const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
-const OPENROUTER_DEFAULT = 'nvidia/nemotron-3.5-super-vl:free,google/gemma-4-31b-it:free,nvidia/nemotron-3-ultra-550b-a55b:free';
-const MISTRAL_URL = 'https://api.mistral.ai/v1/chat/completions';
-const MISTRAL_DEFAULT = 'mistral-large-4-0,mistral-medium-3-5';
-const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
-const GROQ_DEFAULT_TEXT = 'openai/gpt-oss-120b,meta-llama/llama-4-maverick-17b-128e-instruct,llama-3.3-70b-versatile';
-const GROQ_DEFAULT_VISION = 'meta-llama/llama-4-maverick-17b-128e-instruct,meta-llama/llama-4-scout-17b-16e-instruct';
-const GEMINI_DEFAULT = 'gemini-3.1-pro-preview,gemini-3.8-flash';
-const ORDER_DEFAULT = 'gemini,mistral,groq,openrouter';
-
-const FALLBACK_CHECK = '（系統註：你是後備引擎。嚴守書籍事實與核心概念閘門：所有書本事實須標 [已檢索確認]（僅限系統檢索證據包明列內容）、[讀者貼入原文]（僅限附圖或讀者貼入原文）或 [未驗證—缺來源]，缺原文或無法查證一律硬拒答不腦補，並區分 [原書主張] 與 [讀者拆解]。第一性原理五環鎖鏈最容易出錯：每一環先問「這個證據是支持這個結論，還是支持另一個結論？」和「這個預測符合該領域已確立的規律嗎？」；不肯定的推論改寫成條件式並標 [讀者拆解]，節內嚴禁使用標題用的粗方括號，只用 […] 或「…」。）\n\n';
-const USER_SOURCE_NOTE = '（系統檢索註：本次已有書頁圖片或足夠長度的貼入原文（檢索層級：user_text），已跳過外部網頁搜尋。所有書本事實僅限依據附圖或貼入原文並標註 [讀者貼入原文]；凡附圖與貼入原文未展示的章節、論點、數據或批評，一律標註 [未驗證—缺來源] 並硬拒答，嚴禁憑模型記憶腦補。）\n\n';
+export const maxDuration = 120;
 
 const MAX_IMAGES = 4;
 const MAX_PROMPT = 60000;
@@ -31,45 +21,51 @@ const MIN_USER_SOURCE_CHARS = 200;
 const L0_TIMEOUT_MS = 2500;
 const L1_TIMEOUT_MS = 4500;
 const JINA_TIMEOUT_MS = 4500;
-const GEMINI_TIMEOUT_MS = 20000;
-const CHAT_TIMEOUT_MS = 14000;
-const TOTAL_BUDGET_MS = 56000;
+const GEMINI_TIMEOUT_MS = GEMINI_MODEL.serverTimeoutMs;
+const TOTAL_BUDGET_MS = GEMINI_MODEL.totalBudgetMs;
 const UA = 'ReadingLog/1.0 (+https://github.com/asdc3es513thy/Reading; zero-cost-book-verification)';
 
 const TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const BLOCKED = new Set(['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII', 'RECITATION', 'IMAGE_SAFETY', 'IMAGE_PROHIBITED_CONTENT']);
+const LOCATION_BLOCK_RE = /user location is not supported|location is not supported|not available in your (country|region)|region.*not supported|FAILED_PRECONDITION.*location/i;
+const USER_SOURCE_NOTE = '（系統檢索註：本次已有書頁圖片或足夠長度的貼入原文（檢索層級：user_text），已跳過外部網頁搜尋。所有書本事實僅限依據附圖或貼入原文並標註 [讀者貼入原文]；凡附圖與貼入原文未展示的章節、論點、數據或批評，一律標註 [未驗證—缺來源] 並硬拒答，嚴禁憑模型記憶腦補。）\n\n';
 
 const json = (status, body, extraHeaders = {}) => new Response(JSON.stringify(body), {
   status, headers: {'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...extraHeaders}
 });
-const list = (v, d) => String(v || d).split(',').map(m => m.trim()).filter(Boolean);
 const hasEnv = k => !!(process.env[k] && String(process.env[k]).trim());
-// 中國公司的模型及其衍生模型；openrouter/free、openrouter/auto 會隨機路由到它們，所以也排除
-const CHINESE = /(^|[/:])(deepseek|qwen|qwq|alibaba|ali-|z-ai|zai|glm|thudm|zhipu|chatglm|moonshot|kimi|minimax|baidu|ernie|tencent|hunyuan|bytedance|seed|doubao|stepfun|step-?\d|inclusionai|ling-|ring-|xiaomi|mimo|meituan|longcat|kwaipilot|kwai|kling|01-ai|yi-|internlm|intern-|shanghai|baichuan|iflytek|spark-|xingchen|telechat|dots|rednote|xiaohongshu|particle-ai|sensetime|sensenova|skywork|kunlun|openbmb|minicpm|huawei|pangu|ant-|bailing|openrouter\/(free|auto)$)/i;
-const models = (v, d) => list(v, d).filter(m => !CHINESE.test(m));
-const KEYS = {gemini: 'GEMINI_API_KEY', mistral: 'MISTRAL_API_KEY', groq: 'GROQ_API_KEY', openrouter: 'OPENROUTER_API_KEY'};
-// 有金鑰的引擎，按 ENGINE_ORDER（預設 gemini,mistral,groq,openrouter）排列；缺 Key 靜默跳過
-const providers = () => {
-  const want = list(process.env.ENGINE_ORDER, ORDER_DEFAULT).map(x => x.toLowerCase()).filter(x => KEYS[x]);
-  return [...new Set([...want, ...Object.keys(KEYS)])].filter(p => hasEnv(KEYS[p]));
-};
-const configured = () => !!(providers().length && hasEnv('APP_PASSCODE'));
+const configured = () => !!(hasEnv('GEMINI_API_KEY') && hasEnv('APP_PASSCODE'));
 
 class ProviderError extends Error {
-  constructor(code, status, detail, skipped) {
+  constructor(code, status, detail) {
     super(code); this.code = code; this.status = status; this.detail = detail || '';
-    if (skipped && skipped.length) this.skipped = skipped;
   }
 }
-const short = m => String(m || '').replace(/\s+/g, ' ').slice(0, 160);
+const short = m => String(m || '').replace(/\s+/g, ' ').slice(0, 280);
 const normDash = s => String(s || '').replace(/\[未驗證[—\-–―]+缺來源\]/g, '[未驗證—缺來源]');
+const httpStatusOf = e => (e && typeof e.status === 'number' && e.status > 0) ? e.status : 0;
 
 export function GET() {
-  return json(200, {app: '睇書記錄', configured: configured(), maxImages: MAX_IMAGES, providers: providers(), maxDuration});
+  return json(200, {
+    app: '睇書記錄',
+    configured: configured(),
+    maxImages: MAX_IMAGES,
+    providers: hasEnv('GEMINI_API_KEY') ? [GEMINI_MODEL.provider] : [],
+    model: GEMINI_MODEL.id,
+    modelName: GEMINI_MODEL.label,
+    region: VERCEL_REGION,
+    maxDuration,
+    serverTimeoutMs: GEMINI_MODEL.serverTimeoutMs,
+    fetchTimeoutMs: GEMINI_MODEL.fetchTimeoutMs,
+    digestBatchSize: GEMINI_MODEL.digestBatchSize,
+    digestGapMs: GEMINI_MODEL.digestGapMs
+  });
 }
 
 export async function POST(request) {
-  const reqDeadline = Date.now() + (Number(process.env.TOTAL_BUDGET_MS) || TOTAL_BUDGET_MS);
+  const reqStarted = Date.now();
+  const elapsedMs = () => Math.max(0, Date.now() - reqStarted);
+  const reqDeadline = reqStarted + (Number(process.env.TOTAL_BUDGET_MS) || TOTAL_BUDGET_MS);
   if (!configured()) return json(503, {error: 'not_configured'});
   let body;
   try { body = await request.json(); } catch (e) { return json(400, {error: 'bad_request'}); }
@@ -85,7 +81,6 @@ export async function POST(request) {
   const search = body.search === true, light = body.light === true;
   const reqMode = typeof body.mode === 'string' ? body.mode.trim().toUpperCase() : '';
   const prompt = normDash(rawPrompt);
-  const order = providers();
   const enc = new TextEncoder();
   const ndjson = (lines, headers) => new Response(lines.map(o => JSON.stringify(o) + '\n').join(''), {status: 200, headers});
 
@@ -95,7 +90,7 @@ export async function POST(request) {
     s1 = await runStage1({prompt, images, search, light, signal: request.signal, explicitQuery: typeof body.query === 'string' ? body.query : '', reqMode});
   } catch (e) {
     if (request.signal && request.signal.aborted) {
-      return ndjson([{error: 'cancelled'}], {'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store', 'x-retrieval-tier': 'cancelled', 'x-reasoning-provider': 'none'});
+      return ndjson([{error: 'cancelled', model: GEMINI_MODEL.id, status: 0, elapsedMs: elapsedMs()}], {'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store', 'x-retrieval-tier': 'cancelled', 'x-reasoning-provider': 'none'});
     }
     s1 = {tier: images.length ? 'user_text' : 'short_circuit', shortCircuit: !images.length && search && !light, evidenceBlock: '', sources: [], refusalText: buildShortCircuitText('', false)};
   }
@@ -104,7 +99,7 @@ export async function POST(request) {
     'content-type': 'application/x-ndjson; charset=utf-8',
     'cache-control': 'no-store',
     'x-retrieval-tier': s1.tier,
-    'x-provider-pool': s1.shortCircuit ? 'none' : order.join(',')
+    'x-provider-pool': s1.shortCircuit ? 'none' : GEMINI_MODEL.provider
   };
 
   // 零來源確定性短路：絕不呼叫任何 Stage 2 模型
@@ -119,78 +114,73 @@ export async function POST(request) {
     ], {...baseHeaders, 'x-reasoning-provider': 'none', 'x-reasoning-model': 'short_circuit'});
   }
 
-  // ---------- Stage 2：純推理備援池（Gemini → Mistral → Groq → OpenRouter）----------
+  // ---------- Stage 2：單一引擎（Google 官方 Gemini 4 Hydrogen，禁止靜默降級）----------
   const stage2Prompt = light ? prompt
     : s1.evidenceBlock ? s1.evidenceBlock + '\n\n' + prompt
     : (search && s1.tier === 'user_text') ? USER_SOURCE_NOTE + prompt
     : prompt;
 
-  let last = null, winner = null;
-  const errs = [], skips = [];
-  for (const p of order) {
-    try {
-      const rem = Math.max(2500, reqDeadline - Date.now());
-      const pPrompt = (light || p === 'gemini') ? stage2Prompt : FALLBACK_CHECK + stage2Prompt;
-      const opened = p === 'openrouter' ? await openOpenRouter(images, pPrompt, request.signal, rem)
-        : p === 'mistral' ? await openMistral(images, pPrompt, request.signal, rem)
-        : p === 'groq' ? await openGroq(images, pPrompt, request.signal, rem)
-        : await openGemini(images, pPrompt, request.signal, light, rem);
-      const iter = opened.events[Symbol.asyncIterator]();
-      const first = await iter.next();
-      winner = {opened, iter, first, provider: p};
-      break;
-    } catch (e) {
-      if (request.signal && request.signal.aborted) {
-        return ndjson([{error: 'cancelled', retrieval: s1.tier}], {...baseHeaders, 'x-reasoning-provider': 'none'});
-      }
-      last = e; errs.push(detailOf(e, p));
-      skips.push(...(e && e.skipped && e.skipped.length ? e.skipped : [detailOf(e, p)]));
-    }
-  }
+  const errPayload = e => ({
+    error: errorCode(e),
+    model: GEMINI_MODEL.id,
+    status: httpStatusOf(e),
+    elapsedMs: elapsedMs(),
+    detail: detailOf(e, GEMINI_MODEL.id),
+    retrieval: s1.tier
+  });
 
-  if (!winner) {
-    return ndjson([{error: errorCode(last), detail: errs.join('；'), retrieval: s1.tier}], {...baseHeaders, 'x-reasoning-provider': 'none'});
+  let opened;
+  try {
+    const rem = Math.max(2500, reqDeadline - Date.now());
+    opened = await openGemini(images, stage2Prompt, request.signal, light, rem);
+  } catch (e) {
+    if (request.signal && request.signal.aborted) {
+      return ndjson([{error: 'cancelled', model: GEMINI_MODEL.id, status: 0, elapsedMs: elapsedMs(), retrieval: s1.tier}], {...baseHeaders, 'x-reasoning-provider': GEMINI_MODEL.provider, 'x-reasoning-model': GEMINI_MODEL.id});
+    }
+    return ndjson([errPayload(e)], {...baseHeaders, 'x-reasoning-provider': GEMINI_MODEL.provider, 'x-reasoning-model': GEMINI_MODEL.id});
   }
 
   const resHeaders = {
     ...baseHeaders,
-    'x-reasoning-provider': winner.opened.name,
-    'x-reasoning-model': winner.opened.model
+    'x-reasoning-provider': opened.name,
+    'x-reasoning-model': opened.model
   };
   const stream = new ReadableStream({
     async start(ctl) {
       const send = o => ctl.enqueue(enc.encode(JSON.stringify(o) + '\n'));
-      const fail = (e, p) => send({error: errorCode(e), detail: detailOf(e, p), retrieval: s1.tier});
       const emitEv = ev => {
         if (!ev) return;
         if (ev.t) send({t: normDash(ev.t)});
         else if (ev.end) {
-          if (ev.refused) send({error: 'refused', detail: winner.provider, retrieval: s1.tier});
+          if (ev.refused) send({error: 'refused', detail: GEMINI_MODEL.id, model: ev.model || GEMINI_MODEL.id, status: 200, elapsedMs: elapsedMs(), retrieval: s1.tier});
           else {
+            const resolvedModel = ev.model || opened.model;
             const mergedSources = dedupeSources([...(s1.sources || []), ...(ev.sources || [])]);
             send({
               done: true, truncated: !!ev.truncated, stop: ev.stop || '',
-              sources: mergedSources, provider: winner.opened.name, model: winner.opened.model,
-              retrieval: s1.tier, skipped: [...skips, ...(winner.opened.skipped || [])],
-              debug: {retrieval: s1.tier, provider: winner.opened.name, model: winner.opened.model, evidenceChars: s1.evidenceBlock ? s1.evidenceBlock.length : 0}
+              sources: mergedSources, provider: opened.name, model: resolvedModel, requestedModel: GEMINI_MODEL.id,
+              retrieval: s1.tier, skipped: [],
+              debug: {retrieval: s1.tier, provider: opened.name, model: resolvedModel, requestedModel: GEMINI_MODEL.id, evidenceChars: s1.evidenceBlock ? s1.evidenceBlock.length : 0}
             });
           }
         }
       };
+      // 立即送出 thinking 狀態，避免等待首字期間串流完全靜默
+      send({status: 'thinking', model: GEMINI_MODEL.id});
       try {
-        if (!winner.first.done) {
-          emitEv(winner.first.value);
-          for (;;) {
-            const nxt = await winner.iter.next();
-            if (nxt.done) break;
-            emitEv(nxt.value);
-          }
+        for await (const ev of opened.events) {
+          emitEv(ev);
         }
       } catch (e) {
-        if (request.signal && request.signal.aborted) send({error: 'cancelled', retrieval: s1.tier});
-        else fail(e, winner.provider);
+        if (request.signal && request.signal.aborted) send({error: 'cancelled', model: GEMINI_MODEL.id, status: 0, elapsedMs: elapsedMs(), retrieval: s1.tier});
+        else send(errPayload(e));
+      } finally {
+        if (opened.cleanup) opened.cleanup();
       }
       ctl.close();
+    },
+    cancel() {
+      if (opened.cleanup) opened.cleanup();
     }
   });
   return new Response(stream, {headers: resHeaders});
@@ -205,7 +195,7 @@ function makeScopedSignal(ms, outerSignal) {
     if (outerSignal.aborted) ctl.abort(outerSignal.reason);
     else outerSignal.addEventListener('abort', onAbort, {once: true});
   }
-  const timer = setTimeout(() => ctl.abort(new ProviderError('timeout', 408, `timeout ${ms}ms`)), ms);
+  const timer = setTimeout(() => ctl.abort(new ProviderError('server_timeout', 504, `後端等待回應逾時（超過 ${Math.round(ms / 1000)} 秒）`)), ms);
   const cleanup = () => {
     clearTimeout(timer);
     if (outerSignal) outerSignal.removeEventListener('abort', onAbort);
@@ -822,157 +812,81 @@ async function runStage1({prompt, images, search, light, signal, explicitQuery, 
   };
 }
 
-/* ==================== Stage 2：純推理備援池 ==================== */
+/* ==================== Stage 2：單一引擎（Google 官方 Gemini 4 Hydrogen）==================== */
 
-function openOpenRouter(images, prompt, signal, remMs) {
-  return openChat('openrouter', process.env.OPENROUTER_URL || OPENROUTER_URL, process.env.OPENROUTER_API_KEY,
-    models(process.env.OPENROUTER_MODELS, OPENROUTER_DEFAULT), images, prompt, signal,
-    {'x-title': 'Reading Log'}, {reasoning: {effort: 'high'}}, remMs);
-}
-
-function openMistral(images, prompt, signal, remMs) {
-  return openChat('mistral', process.env.MISTRAL_URL || MISTRAL_URL, process.env.MISTRAL_API_KEY,
-    models(process.env.MISTRAL_MODELS, MISTRAL_DEFAULT), images, prompt, signal,
-    {}, {reasoning_effort: 'high'}, remMs);
-}
-
-function openGroq(images, prompt, signal, remMs) {
-  const def = images.length ? GROQ_DEFAULT_VISION : GROQ_DEFAULT_TEXT;
-  return openChat('groq', process.env.GROQ_URL || GROQ_URL, process.env.GROQ_API_KEY,
-    models(process.env.GROQ_MODELS, def), images, prompt, signal,
-    {}, {reasoning_effort: 'high'}, remMs);
-}
-
-async function openChat(name, url, key, modelList, images, prompt, outerSignal, headers, deep, remMs) {
-  const content = [
-    ...images.map(im => ({type: 'image_url', image_url: {url: `data:${im.type};base64,${im.data}`}})),
-    {type: 'text', text: prompt}
-  ];
-  const errs = [];
-  let code = 'upstream';
-  if (!modelList.length) throw new ProviderError('upstream', 0, `${name} 沒有可用模型（中國模型已排除）`);
-  const baseTimeout = Number(process.env.PROVIDER_TIMEOUT_MS) || CHAT_TIMEOUT_MS;
-  const timeoutMs = remMs ? Math.min(baseTimeout, remMs) : baseTimeout;
-  for (const model of modelList) {
-    for (const extra of [deep, {}]) {
-      let r;
-      try {
-        r = await timedFetch(url, {
-          method: 'POST',
-          headers: {authorization: `Bearer ${key}`, 'content-type': 'application/json', accept: 'text/event-stream', ...headers},
-          body: JSON.stringify({model, stream: true, messages: [{role: 'user', content}], ...extra})
-        }, timeoutMs, outerSignal);
-      } catch (e) {
-        if (outerSignal && outerSignal.aborted) throw e;
-        errs.push(`${model} ${short((e && e.detail) || (e && e.message) || 'timeout')}`);
-        code = e instanceof ProviderError && e.code === 'timeout' ? 'upstream' : 'network';
-        break;
-      }
-      const ct = r.headers.get('content-type') || '';
-      if (r.ok && r.body && /event-stream|json/i.test(ct)) return {name, model, events: chatEvents(r, name), skipped: errs};
-      const txt = await r.text().catch(() => '');
-      if (r.status === 400 && Object.keys(extra).length && /reason|think|effort|unexpected|additional properties|unsupported|unknown field|unrecognized|argument|parameter/i.test(txt)) continue;
-      code = r.status === 401 || r.status === 403 ? 'server_key'
-        : r.status === 402 || r.status === 429 ? 'rate_limited'
-        : r.status === 413 || /token.*(limit|large)|context length|too large/i.test(txt) ? 'prompt_too_large'
-        : r.status === 400 && /image/i.test(txt) ? 'image_rejected'
-        : 'upstream';
-      errs.push(`${model} ${r.status} ${innerMessage(txt)}`);
-      break;
-    }
+function normalizeAbortTimeout(e, signal, outerSignal, timeoutMs) {
+  if (outerSignal && outerSignal.aborted) return null;
+  if (signal && signal.aborted) {
+    return signal.reason instanceof ProviderError
+      ? signal.reason
+      : new ProviderError('server_timeout', 504, `後端等待 Gemini 回應逾時（超過 ${Math.round(timeoutMs / 1000)} 秒）`);
   }
-  throw new ProviderError(code, 0, errs.join(' ／ '), errs);
+  if (e && (e.name === 'AbortError' || e.name === 'TimeoutError' || /this operation was aborted/i.test(e.message || ''))) {
+    return new ProviderError('server_timeout', 504, `後端等待 Gemini 回應逾時（超過 ${Math.round(timeoutMs / 1000)} 秒）`);
+  }
+  return null;
 }
 
-const textOf = c => typeof c === 'string' ? c
-  : Array.isArray(c) ? c.map(x => x && x.type === 'text' && typeof x.text === 'string' ? x.text : '').join('') : '';
-
-async function* chatEvents(r, name) {
-  const rd = r.body.getReader(), dec = new TextDecoder();
-  let buf = '', finish = '', raw = '', got = false;
-  const handle = function* (line) {
-    line = line.trim();
-    if (raw.length < 2000) raw += line + '\n';
-    if (!line.startsWith('data:')) return;
-    const data = line.slice(5).trim();
-    if (!data || data === '[DONE]') return;
-    let j;
-    try { j = JSON.parse(data); } catch (e) { return; }
-    if (j.error) throw new ProviderError(j.error.code === 'content_filter' ? 'refused' : 'upstream', 0, short(j.error.message || j.error.code));
-    const c = j.choices && j.choices[0];
-    if (!c) return;
-    const t = c.delta ? textOf(c.delta.content) : '';
-    if (t) { got = true; yield {t}; }
-    if (c.finish_reason) finish = c.finish_reason;
-  };
-  for (;;) {
-    const {value, done} = await rd.read();
-    if (done) break;
-    buf += dec.decode(value, {stream: true});
-    let k;
-    while ((k = buf.indexOf('\n')) >= 0) { yield* handle(buf.slice(0, k)); buf = buf.slice(k + 1); }
-  }
-  yield* handle(buf);
-  if (!got) {
-    let j = null;
-    try { j = JSON.parse(raw); } catch (e) {}
-    const c = j && j.choices && j.choices[0];
-    const text = c && c.message ? textOf(c.message.content) : '';
-    if (text) { yield {t: text}; finish = c.finish_reason || finish; }
-    else if (finish !== 'content_filter') throw new ProviderError('upstream', 0, `${name} 沒有回覆內容（${r.status} ${r.headers.get('content-type') || ''} ${r.url || ''}）` + innerMessage(raw));
-  }
-  yield {end: true, truncated: finish === 'length', refused: finish === 'content_filter', stop: finish};
-}
-
-/* ---------- Google Gemini（純推理，不綁定任何內建搜尋工具）---------- */
 async function openGemini(images, prompt, outerSignal, light, remMs) {
   const opts = {apiKey: process.env.GEMINI_API_KEY};
   if (process.env.GEMINI_BASE_URL) opts.httpOptions = {baseUrl: process.env.GEMINI_BASE_URL};
   const ai = new GoogleGenAI(opts);
   const parts = [...images.map(im => ({inlineData: {mimeType: im.type, data: im.data}})), {text: prompt}];
-  const level = (process.env.GEMINI_THINKING || 'XHIGH').trim().toUpperCase();
+  const rawLevel = String(process.env.GEMINI_THINKING || '').trim().toUpperCase();
+  const baseLevel = GEMINI_MODEL.validThinkingLevels.includes(rawLevel) ? rawLevel : GEMINI_MODEL.defaultThinking;
+  const level = light && baseLevel !== 'OFF' ? GEMINI_MODEL.lightThinking : baseLevel;
+  const maxOutputTokens = light ? GEMINI_MODEL.lightMaxOutputTokens : GEMINI_MODEL.maxOutputTokens;
   const baseTimeout = Number(process.env.PROVIDER_TIMEOUT_MS) || GEMINI_TIMEOUT_MS;
   const timeoutMs = remMs ? Math.min(baseTimeout, remMs) : baseTimeout;
-  let last;
-  const skipped = [];
-  const all = models(process.env.GEMINI_MODEL, GEMINI_DEFAULT), lite = all.filter(m => !/-pro\b/i.test(m));
-  for (const model of light && lite.length ? lite : all) {
-    const baseCfg = {maxOutputTokens: 32000};
-    if (level !== 'OFF') baseCfg.thinkingConfig = {thinkingLevel: level};
-    for (;;) {
-      const {signal, cleanup} = makeScopedSignal(timeoutMs, outerSignal);
-      try {
-        const res = await ai.models.generateContentStream({model, contents: [{role: 'user', parts}], config: {...baseCfg, abortSignal: signal}});
-        cleanup();
-        return {name: 'gemini', model, events: geminiEvents(res), skipped};
-      } catch (e) {
-        cleanup();
-        if (outerSignal && outerSignal.aborted) throw e;
-        last = e;
-        if (e instanceof ApiError && e.status === 400 && baseCfg.thinkingConfig && /think/i.test(e.message || '')) {
-          delete baseCfg.thinkingConfig;
-          continue;
-        }
-        skipped.push(detailOf(e, model));
-        break;
+  const model = GEMINI_MODEL.id;
+  const baseCfg = {maxOutputTokens};
+  if (level !== 'OFF') baseCfg.thinkingConfig = {thinkingLevel: level};
+  let retriedNoThink = false;
+  for (;;) {
+    const {signal, cleanup} = makeScopedSignal(timeoutMs, outerSignal);
+    let cleaned = false;
+    const safeCleanup = () => { if (!cleaned) { cleaned = true; cleanup(); } };
+    try {
+      const res = await ai.models.generateContentStream({model, contents: [{role: 'user', parts}], config: {...baseCfg, abortSignal: signal}});
+      return {name: GEMINI_MODEL.provider, model, cleanup: safeCleanup, events: geminiEvents(res, model, safeCleanup, signal, outerSignal, timeoutMs)};
+    } catch (e) {
+      const timeoutErr = normalizeAbortTimeout(e, signal, outerSignal, timeoutMs);
+      safeCleanup();
+      if (outerSignal && outerSignal.aborted) throw e;
+      if (timeoutErr) throw timeoutErr;
+      if (!retriedNoThink && e instanceof ApiError && e.status === 400 && baseCfg.thinkingConfig && /think/i.test(e.message || '')) {
+        retriedNoThink = true;
+        delete baseCfg.thinkingConfig;
+        continue;
       }
+      throw e;
     }
   }
-  if (last) last.skipped = skipped;
-  throw last || new ProviderError('upstream', 0, 'gemini 沒有可用模型');
 }
 
-async function* geminiEvents(res) {
-  let finish = '', blocked = '', got = false;
-  for await (const chunk of res) {
-    if (chunk.promptFeedback && chunk.promptFeedback.blockReason) blocked = chunk.promptFeedback.blockReason;
-    const c = chunk.candidates && chunk.candidates[0];
-    if (c && c.finishReason) finish = c.finishReason;
-    const t = chunk.text;
-    if (t) { got = true; yield {t}; }
+async function* geminiEvents(res, requestedModel, cleanup, signal, outerSignal, timeoutMs) {
+  let finish = '', blocked = '', got = false, actualModel = '';
+  try {
+    for await (const chunk of res) {
+      if (chunk && typeof chunk.modelVersion === 'string' && chunk.modelVersion.trim()) {
+        actualModel = chunk.modelVersion.trim();
+      }
+      if (chunk.promptFeedback && chunk.promptFeedback.blockReason) blocked = chunk.promptFeedback.blockReason;
+      const c = chunk.candidates && chunk.candidates[0];
+      if (c && c.finishReason) finish = c.finishReason;
+      const t = chunk.text;
+      if (t) { got = true; yield {t}; }
+    }
+  } catch (e) {
+    const timeoutErr = normalizeAbortTimeout(e, signal, outerSignal, timeoutMs || GEMINI_TIMEOUT_MS);
+    if (timeoutErr) throw timeoutErr;
+    throw e;
+  } finally {
+    if (cleanup) cleanup();
   }
-  if (!got && !blocked && !BLOCKED.has(finish)) throw new ProviderError('upstream', 0, 'gemini 沒有回覆內容 ' + finish);
-  yield {end: true, truncated: finish === 'MAX_TOKENS', refused: !!blocked || BLOCKED.has(finish), stop: finish, sources: []};
+  const resolvedModel = actualModel || requestedModel;
+  if (!got && !blocked && !BLOCKED.has(finish)) throw new ProviderError('upstream', 0, `${resolvedModel} 沒有回覆內容 ${finish}`.trim());
+  yield {end: true, truncated: finish === 'MAX_TOKENS', refused: !!blocked || BLOCKED.has(finish), stop: finish, model: resolvedModel, sources: []};
 }
 
 function innerMessage(m) {
@@ -1003,13 +917,18 @@ function detailOf(e, p) {
 function errorCode(e) {
   if (!e) return 'upstream';
   if (e.name === 'AbortError') return 'cancelled';
-  if (e instanceof ProviderError) return e.code;
+  if (e.name === 'TimeoutError') return 'server_timeout';
+  if (e instanceof ProviderError) return e.code === 'timeout' ? 'server_timeout' : e.code;
   if (e instanceof ApiError) {
-    if (e.status === 400 && /api key/i.test(e.message || '')) return 'server_key';
+    const msg = `${e.message || ''} ${innerMessage(e.message || '')}`;
+    if ((e.status === 400 || e.status === 403) && LOCATION_BLOCK_RE.test(msg)) return 'region_blocked';
+    if (e.status === 429 || /RESOURCE_EXHAUSTED|quota|rate limit/i.test(msg)) return 'rate_limited';
+    if (e.status === 400 && /api key/i.test(msg)) return 'server_key';
     if (e.status === 401 || e.status === 403) return 'server_key';
-    if (e.status === 429) return 'rate_limited';
-    if (e.status === 400) return /image|mime/i.test(e.message || '') ? 'image_rejected' : 'bad_request';
+    if (e.status === 404) return 'model_unavailable';
+    if (e.status === 400) return /image|mime/i.test(msg) ? 'image_rejected' : 'bad_request';
     return 'upstream';
   }
   return 'network';
 }
+
