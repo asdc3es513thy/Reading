@@ -57,14 +57,14 @@ def main():
         rec = page.inner_text('#records')
         check('第一章' in rec, '答覆解析出書名和章節')
 
-        # 封面／目錄：不需重述
+        # 拆書分析：不需重述，單次輸出三大區塊
         page.check('#modeB')
-        check(page.is_hidden('#noteWrap'), '篩書模式隱藏重述欄')
+        check(page.is_hidden('#noteWrap'), '拆書模式隱藏重述欄')
         page.set_input_files('#file', img)
         page.click('#copyBtn')
         page.wait_for_function("document.querySelectorAll('#records article').length >= 2 || document.getElementById('records').textContent.includes('2')")
         clip = page.evaluate('navigator.clipboard.readText()')
-        check('【核心主張】' in clip, '篩書提問用【核心主張】')
+        check(all(k in clip for k in ['【區塊 1：原書視角】', '【區塊 2：以我角度】', '【區塊 3：蘇格拉底式提問】', '6 個核心概念', 'Entry Filter', 'Validation Loop', '無法確認全書內容']), '拆書提問含三大區塊、6 個核心概念、五步管線與防幻覺閘門')
 
 
         # 全書整理（複製模式）：複製提問、貼上答覆
@@ -147,7 +147,7 @@ def web_mode(b, url, img):
         r = route.request
         if r.method == 'GET':
             return route.fulfill(status=200, content_type='application/json', body=json.dumps({
-                'app': '睇書記錄', 'configured': True, 'maxImages': 4,
+                'app': '睇書記錄', 'configured': True, 'maxImages': 3,
                 'providers': ['gemini'],
                 'model': MODEL, 'modelName': 'Gemini 4 Hydrogen',
                 'thinkingLevel': 'low', 'digestThinkingLevel': 'low',
@@ -192,9 +192,41 @@ def web_mode(b, url, img):
             lines = [json.dumps({'status': 'thinking', 'model': MODEL, 'thinkingLevel': 'low'}), json.dumps({'t': text}, ensure_ascii=False), json.dumps(done, ensure_ascii=False)]
             return route.fulfill(status=200, content_type='application/x-ndjson', body='\n'.join(lines) + '\n')
         if body.get('query') == '純文字測試書':
-            text_ans = '書名：《純文字測試書》\n章節：封面\n類型：論點書\n\n【核心主張】\n主張一。\n【背景與批評】批評。\n【第一性原理】推理。\n【解構】假設。\n【下一步】行動。'
+            text_ans = (
+                '書名：純文字測試書｜作者：某作者｜辨識把握度：低\n類型：論點書\n'
+                '無法確認全書內容，建議補拍目錄頁、封底簡介或貼上段落再分析\n\n'
+                '【區塊 1：原書視角】\n[未驗證—缺來源] 目前缺乏足夠來源，請補拍目錄頁、封底簡介或貼上段落再分析。\n\n'
+                '【區塊 2：以我角度】\n[未驗證—缺來源] 暫不推演五步閱讀管線，建議補拍後再分析。\n\n'
+                '【區塊 3：蘇格拉底式提問】\n1. 你預計用什麼標準決定是否繼續花時間查這本書？\n2. 若只補拍一頁來驗證價值，你會選目錄還是封底？'
+            )
             done = {'done': True, 'truncated': False, 'provider': 'gemini', 'model': MODEL_VER, 'thinkingLevel': 'low', 'retrieval': 'L0+L1(ddg+jina)', 'skipped': [], 'sources': [{'title': '書評乙', 'uri': 'https://example.com/review-b'}]}
             lines = [json.dumps({'status': 'thinking', 'model': MODEL, 'thinkingLevel': 'low'}), json.dumps({'t': text_ans}, ensure_ascii=False), json.dumps(done, ensure_ascii=False)]
+            return route.fulfill(status=200, content_type='application/x-ndjson', body='\n'.join(lines) + '\n')
+        if body.get('mode') == 'B':
+            b_ans = (
+                '書名：測試之書｜作者：Anders Ericsson｜辨識把握度：高\n類型：論點書\n\n'
+                '【區塊 1：原書視角】\n'
+                '1. 作者思維：從可訓練機制解釋專家表現。\n'
+                '2. 書中重點：高槓桿進步仰賴明確目標與即時回饋。\n'
+                '3. 6 個核心概念：\n'
+                '概念1 刻意練習：有目標的挑戰｜關鍵機制／例子：學習區與即時回饋\n'
+                '概念2 心理表徵：內化判斷標準｜關鍵機制／例子：棋手復盤\n'
+                '概念3 學習區：略高於現況｜關鍵機制／例子：逐級提升難度\n'
+                '概念4 即時回饋：縮短修正迴路｜關鍵機制／例子：教練糾錯\n'
+                '概念5 專注投入：高強度監控｜關鍵機制／例子：單點突破\n'
+                '概念6 持續修正：依錯誤調整方法｜關鍵機制／例子：刻意改錯\n\n'
+                '【區塊 2：以我角度】\n'
+                '1. Entry Filter（進入過濾器）：值得精讀回饋機制章節。\n'
+                '2. Comprehension（準確理解）：真實因果鏈在修正速度而非時數。\n'
+                '3. Deconstruction（解構）：在缺乏客觀回饋的領域容易失效。\n'
+                '4. Reconstruction（重構）：把六概念重組為每週最小回饋迴路。\n'
+                '5. Validation Loop（驗證迴路）：連續 3 天記錄錯誤率變化。\n\n'
+                '【區塊 3：蘇格拉底式提問】\n'
+                '1. 你目前的練習是在累積重複次數，還是有針對性修正弱點？\n'
+                '2. 若本週只能保留一個可被外部驗證的回饋指標，你會選哪一個？'
+            )
+            done = {'done': True, 'truncated': False, 'provider': 'gemini', 'model': MODEL_VER, 'thinkingLevel': 'low', 'retrieval': 'cover+L0+L1(ddg+jina)', 'skipped': [], 'sources': [{'title': '書評丙', 'uri': 'https://example.com/review-c'}]}
+            lines = [json.dumps({'status': 'thinking', 'model': MODEL, 'thinkingLevel': 'low'}), json.dumps({'t': b_ans}, ensure_ascii=False), json.dumps(done, ensure_ascii=False)]
             return route.fulfill(status=200, content_type='application/x-ndjson', body='\n'.join(lines) + '\n')
         lines = [
             json.dumps({'status': 'thinking', 'model': MODEL, 'thinkingLevel': 'low'}),
@@ -204,7 +236,7 @@ def web_mode(b, url, img):
         ]
         return route.fulfill(status=200, content_type='application/x-ndjson', body='\n'.join(lines) + '\n')
 
-    ctx = b.new_context()
+    ctx = b.new_context(permissions=['clipboard-read', 'clipboard-write'])
     page = ctx.new_page()
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
@@ -308,47 +340,80 @@ def web_mode(b, url, img):
     check(len([c for c in calls if '你是選書顧問' in c['prompt']]) == 1, '一星期內重新打開不會再搜尋')
     check(page.evaluate("+localStorage.getItem('reading-log:recs-tried') > 0"), '記錄上次自動搜尋時間')
 
-    # 模式 B：預設不勾選 #autoDg，並支援純文字篩書
+    # 模式 B：已移除 #autoDg，按鈕改為「開始拆書分析」，支援純文字低把握度防幻覺警告
     check(page.is_hidden('#screenBookWrap') and last.get('mode') == 'A', '內文頁模式隱藏篩書書名欄並標記 mode=A')
     page.check('#modeB')
-    check(not page.is_checked('#autoDg') and page.inner_text('#askBtn') == '篩書：核心主張', '網頁版模式 B 預設不勾選「篩書後自動生成十種視覺筆記」')
-    check(page.is_visible('#screenBookWrap') and page.is_disabled('#askBtn'), '篩書模式無相片無書名時停用按鈕')
+    check(page.query_selector('#autoDg') is None and page.inner_text('#askBtn') == '開始拆書分析', '網頁版已移除 #autoDg 並將模式 B 按鈕改為「開始拆書分析」')
+    check(page.is_visible('#screenBookWrap') and page.is_disabled('#askBtn'), '拆書模式無相片無書名時停用按鈕')
     page.fill('#screenBook', '純文字測試書')
-    check(page.is_enabled('#askBtn') and page.inner_text('#askBtn') == '篩書：核心主張', '網頁版模式 B 填書名即可免附相片純文字篩書')
+    check(page.is_enabled('#askBtn') and page.inner_text('#askBtn') == '開始拆書分析', '網頁版模式 B 填書名即可免附相片純文字拆書')
     n_txt = len(calls)
     page.click('#askBtn')
     page.wait_for_function("document.getElementById('records').textContent.includes('純文字測試書')")
-    check(calls[n_txt].get('images') == [] and calls[n_txt].get('query') == '純文字測試書' and not any('===版式：/' in c['prompt'] for c in calls[n_txt:]), '未勾選 #autoDg 時只送篩書不自動送視覺筆記')
-    check('答覆來源：Gemini · ' + MODEL_TAG in page.inner_text('#records'), '純文字篩書顯示實際回傳模型與思考檔位')
+    check(calls[n_txt].get('images') == [] and calls[n_txt].get('query') == '純文字測試書' and not any('===版式：/' in c['prompt'] for c in calls[n_txt:]), '純文字拆書只送單次請求且不自動觸發視覺筆記')
+    low_art = page.locator('#records article', has_text='純文字測試書').first
+    check(low_art.locator('.tag.warn', has_text='辨識把握度：低').count() == 1 and '無法確認全書內容' in low_art.locator('.chk').inner_text(), '低把握度拆書結果渲染 .tag.warn 與 .chk 補拍警告')
+    check('答覆來源：Gemini · ' + MODEL_TAG in low_art.inner_text(), '低把握度拆書顯示實際回傳模型與思考檔位')
 
-    # 篩書手動勾選 #autoDg（附封面圖）：先完成篩書再循序 3 批（4+4+2）＋批間冷卻間隔＋進度文字＋漏項補齊
-    page.check('#autoDg')
+    # 模式 B 多圖補拍（1–3 張上限＋逐張移除）＋高把握度 3 大區塊折疊卡片＋Markdown 複製＋模型卡升級
     page.fill('#screenBook', '測試之書')
     page.set_input_files('#file', img)
-    check(page.inner_text('#askBtn') == '篩書：核心主張＋十種視覺筆記', '手動勾選 #autoDg 後按鈕顯示連十種視覺筆記')
+    check(page.locator('#preview .thumb-item').count() == 1, '上載第 1 張相片')
+    page.set_input_files('#file', [img, img])
+    check(page.locator('#preview .thumb-item').count() == 3, '可續傳補拍至上限 3 張')
+    page.set_input_files('#file', img)
+    check(page.locator('#preview .thumb-item').count() == 3, '第 4 張仍限制在最多 3 張')
+    page.locator('#preview .thumb-rm').first.click()
+    check(page.locator('#preview .thumb-item').count() == 2, '可點縮圖移除鈕刪至 2 張')
+    n0 = len(calls)
+    dg_events.clear()
+    page.click('#askBtn')
+    page.wait_for_function("document.getElementById('records').textContent.includes('Anders Ericsson')")
+    b_call = calls[n0]
+    check(b_call.get('mode') == 'B' and len(b_call.get('images', [])) == 2 and b_call.get('query') == '測試之書' and '用戶指明的篩書書名／線索：測試之書' in b_call['prompt'] and page.input_value('#screenBook') == '', '拆書模式送出 2 張補拍圖、mode=B 與 query，儲存後自動清空書名欄')
+    check(not any('===版式：/' in c['prompt'] for c in calls[n0:]), '模式 B 絕不自動觸發十種視覺筆記')
+
+    hi_art = page.locator('#records article', has_text='Anders Ericsson').first
+    check(hi_art.locator('.an-meta').count() == 1 and 'Anders Ericsson' in hi_art.locator('.an-meta').inner_text() and '辨識把握度：高' in hi_art.locator('.an-meta').inner_text(), '高把握度拆書顯示區塊 0 頂部辨識列')
+    check(hi_art.locator('.an-jbtn').count() == 3 and hi_art.locator('details.an-sec').count() == 3, '拆書完成後渲染 3 個快速跳轉鈕與 3 個可折疊區塊')
+    check('答覆來源：Gemini · ' + MODEL_TAG in hi_art.inner_text(), '拆書結果底部顯示 Gemini 實際回傳模型與思考檔位')
+
+    # 一鍵複製全文（Markdown）
+    hi_art.locator('button:has-text("一鍵複製全文（Markdown）")').click()
+    hi_art.locator('.copy-tip[role="status"]').wait_for(state='visible')
+    page.wait_for_function("document.querySelector('#records').textContent.includes('已複製 Markdown')")
+    md_clip = page.evaluate('navigator.clipboard.readText()')
+    check(all(k in md_clip for k in ['# 《測試之書》', '## 區塊 1：原書視角', '## 區塊 2：以我角度（五步閱讀管線）', '## 區塊 3：蘇格拉底式提問']), '一鍵複製全文（Markdown）含完整標題與三大區塊')
+    check('已複製 Markdown' in hi_art.locator('.copy-tip[role="status"]').inner_text(), '.copy-tip[role="status"] 顯示已複製 Markdown')
+
+    # 升級為模型卡：以區塊 2（五步閱讀管線）作為參考內容
+    hi_art.locator('button:has-text("升級為模型卡")').click()
+    page.wait_for_selector('#cardForm:not([hidden])')
+    check('參考：答覆中的五步閱讀管線' in page.inner_text('#cfSource'), '三大區塊拆書結果升級模型卡時正確帶入五步閱讀管線參考')
+    page.click('#cfCancel')
+    page.wait_for_selector('#cardForm', state='hidden')
+    page.click('#tabLog')
+
+    # 純手動點擊「一鍵生成全部十種」：仍循序 3 批（4+4+2）＋批間冷卻間隔＋進度文字＋漏項補齊
+    page.click('#dgBooks button:has-text("測試之書")')
     page.evaluate("""() => {
       window.__dgProgress = [];
       const el = document.getElementById('dgAllSay');
       new MutationObserver(() => window.__dgProgress.push(el.textContent)).observe(el, {childList: true, characterData: true, subtree: true});
     }""")
-    n0 = len(calls)
+    n_dg = len(calls)
     dg_events.clear()
-    page.click('#askBtn')
+    page.click('#dgAllBtn')
     page.wait_for_function("document.getElementById('dgAllSay').textContent.includes('已生成 10 種')", timeout=20000)
     dg_msgs = page.evaluate("window.__dgProgress")
-    check(any('視覺筆記第 1/3 批生成中' in t for t in dg_msgs), '視覺筆記進度顯示「視覺筆記第 1/3 批生成中」')
-    b_call = calls[n0]
-    check(b_call.get('mode') == 'B' and b_call.get('query') == '測試之書' and '用戶指明的篩書書名／線索：測試之書' in b_call['prompt'] and page.input_value('#screenBook') == '', '篩書模式同時送出 mode=B 與書名 query 供 Stage 1 檢索，儲存後自動清空')
+    check(any('視覺筆記第 1/3 批生成中' in t for t in dg_msgs), '手動一鍵生成顯示「視覺筆記第 1/3 批生成中」')
     dg_sizes = [len(ev[1]) for ev in dg_events]
     dg_gaps = [dg_events[i][0] - dg_events[i - 1][0] for i in range(1, len(dg_events))]
-    check(dg_sizes == [4, 4, 2, 1] and all(g >= 0.06 for g in dg_gaps), f'一按篩書：循序 3 批（4+4+2）加漏項補齊（1），批間有冷卻間隔（實際：{dg_sizes}，間隔：{[round(g, 3) for g in dg_gaps]}）')
-    dg = [c for c in calls[n0:] if '===版式：/' in c['prompt']]
-    check(not any(c['images'] for c in dg) and all(c.get('light') is True for c in dg) and all('篩書' in c['prompt'] for c in dg), '視覺筆記不附相片、標記 light=true 且帶篩書脈絡')
+    check(dg_sizes == [4, 4, 2, 1] and all(g >= 0.06 for g in dg_gaps), f'手動一鍵生成：循序 3 批（4+4+2）加漏項補齊（1），批間有冷卻間隔（實際：{dg_sizes}，間隔：{[round(g, 3) for g in dg_gaps]}）')
+    dg = [c for c in calls[n_dg:] if '===版式：/' in c['prompt']]
+    check(not any(c['images'] for c in dg) and all(c.get('light') is True for c in dg) and all('拆書／篩書' in c['prompt'] for c in dg), '視覺筆記不附相片、標記 light=true 且帶拆書／篩書脈絡')
     check(page.evaluate("document.querySelectorAll('.dg-chip.has').length") == 10 and page.inner_text('#dgAllBtn') == '全部重新生成', '十種版式（含 <think> 與 code fence 容錯）全部解析儲存')
     check('模型：' + MODEL_TAG in page.inner_text('.dg-slide[data-kind=visualnotes]'), '視覺筆記頁底顯示實際回傳模型與思考檔位')
-    check('已生成 10 種' in page.inner_text('#say'), '上載區顯示完成')
-    page.uncheck('#autoDg')
-    check(page.inner_text('#askBtn') == '篩書：核心主張', '取消勾選就只篩書')
     check(not errors, '網頁版沒有 JavaScript 錯誤' + (('：' + errors[0]) if errors else ''))
     ctx.close()
     client_timeout_check(b, img)
@@ -369,7 +434,7 @@ def client_timeout_check(b, img):
         def do_GET(self):
             if self.path.startswith('/api/ask'):
                 body = json.dumps({
-                    'app': '睇書記錄', 'configured': True, 'maxImages': 4,
+                    'app': '睇書記錄', 'configured': True, 'maxImages': 3,
                     'providers': ['gemini'],
                     'model': 'gemini-4-hydrogen',
                     'modelName': 'Gemini 4 Hydrogen',
@@ -432,8 +497,8 @@ def api_check():
     o = json.loads(r.stdout)
     check(o['unconfiguredOnlyLegacyGet'] is False and o['unconfiguredOnlyLegacyPost'] == 503 and o['unconfiguredGet'] is False and o['unconfiguredPost'] == 503, 'API：只有舊引擎 Key 或缺 GEMINI_API_KEY 時拒絕')
     cfg = o['cfg']
-    check(cfg['configured'] is True and cfg['providers'] == ['gemini'] and cfg['model'] == 'gemini-4-hydrogen' and cfg['thinkingLevel'] == 'low' and cfg['region'] == 'iad1' and cfg['maxDuration'] == 200 and cfg['serverTimeoutMs'] == 180000 and cfg['fetchTimeoutMs'] == 185000 and cfg['digestBatchSize'] == 4 and cfg['digestGapMs'] == 15000, 'API：GET 回報單一引擎 gemini-4-hydrogen、low、iad1、200/180/185 秒逾時與 15 秒批間隔')
-    check(o['wrongPass'] == 401 and o['noPrompt'] == 400 and o['tooMany'] == 413 and o['badType'] == 400, 'API：通行碼、無效提問和相片被拒')
+    check(cfg['configured'] is True and cfg['providers'] == ['gemini'] and cfg['model'] == 'gemini-4-hydrogen' and cfg['thinkingLevel'] == 'low' and cfg['region'] == 'iad1' and cfg['maxDuration'] == 200 and cfg['serverTimeoutMs'] == 180000 and cfg['fetchTimeoutMs'] == 185000 and cfg['digestBatchSize'] == 4 and cfg['digestGapMs'] == 15000 and cfg['maxImages'] == 3, 'API：GET 回報單一引擎 gemini-4-hydrogen、low、iad1、maxImages=3、200/180/185 秒逾時與 15 秒批間隔')
+    check(o['wrongPass'] == 401 and o['noPrompt'] == 400 and o['tooMany'] == 413 and o['badType'] == 400 and o['threeImages']['status'] == 200 and o['threeImages']['imgCount'] == 3, 'API：通行碼、無效提問、4 張超限被拒；3 張相片成功送出')
     check(o['chineseFlags'] is True and o['blockedModelLlmCalls'] == 0 and all(x['threw'] and x['http'] == 400 and x['error'] == 'model_not_allowed' for x in o['blockedModelChecks']), 'API：中國 AI、OpenRouter、NVIDIA、Mistral、Gemma、:free 全數攔截（0 次上游呼叫）')
     check(o['okStatus'] == 200 and o['okHeaders'] == {'tier': 'user_text', 'pool': 'gemini', 'provider': 'gemini', 'model': 'gemini-4-hydrogen', 'thinkingLevel': 'low'}, 'API：串流標頭回報 gemini-4-hydrogen 與 x-thinking-level: low')
     pr = o['primaryReq']
@@ -450,7 +515,7 @@ def api_check():
     check(o['regionBlocked']['last']['error'] == 'region_blocked' and o['err401']['last']['error'] == 'server_key' and o['err404']['last']['error'] == 'model_unavailable', 'API：地區封鎖／401／404 狀態碼準確分類')
     check(o['timeout']['last']['error'] == 'server_timeout' and o['timeout']['last']['status'] == 504 and isinstance(o['timeout']['last'].get('elapsedMs'), (int, float)) and 'This operation was aborted' not in str(o['timeout']['last'].get('detail', '')) and o['legacyCalls'] == 0, 'API：後端逾時回報 server_timeout 504 與耗時，零呼叫 OpenRouter／Mistral／Groq')
     sc = o['shortCircuit']
-    check(sc['tierHeader'] == 'short_circuit' and sc['llmCalls'] == 0 and '[未驗證—缺來源]' in sc['text'], 'API：零來源確定性短路不呼叫 LLM 直接回傳 [未驗證—缺來源]')
+    check(sc['tierHeader'] == 'short_circuit' and sc['llmCalls'] == 0 and all(k in sc['text'] for k in ['辨識把握度：低', '無法確認全書內容', '【區塊 1：原書視角】', '【區塊 2：以我角度】', '【區塊 3：蘇格拉底式提問】', '[未驗證—缺來源]']), 'API：零來源確定性短路不呼叫 LLM 並回傳三大區塊低把握度拒答')
     check(o['userTextBranch']['tierHeader'] == 'user_text' and o['userTextBranch']['s1Calls'] == 0 and '[讀者貼入原文]' in o['userTextBranch']['sentPrompt'], 'API：分流 A 跳過網頁搜尋並標記 [讀者貼入原文]')
     check(o['urlJinaBranch']['tierHeader'] == 'url_jina' and len(o['urlJinaBranch']['jinaPaths']) == 1 and '[已檢索確認]' in o['urlJinaBranch']['sentPrompt'], 'API：分流 B 經 r.jina.ai 擷取正文並標記 [已檢索確認]')
     ec = o['evidenceCompression']
@@ -458,7 +523,7 @@ def api_check():
     check(o['l0OnlyGate']['tierHeader'] == 'L0' and '僅命中 L0 公共書目底盤' in o['l0OnlyGate']['sentPrompt'], 'API：僅命中 L0 時強制硬拒答')
     check(o['ddgBlockedGraceful'].get('done') is True and o['serperPreferred'].get('retrieval') == 'L0+L1(serper+jina)' and o['l0RichSkipL1']['ddgCalls'] == 0, 'API：DDG 封鎖降級、SERPER 優先與 L0 充足跳過 L1')
     check(o['modeAImageSkip']['tierHeader'] == 'user_text' and o['modeAImageSkip']['s1Calls'] == 0, 'API：模式 A（內文頁圖片）嚴格跳過網頁搜尋')
-    check(o['modeBCoverSerpApi']['tierHeader'] == 'cover+L0+L1(serpapi+jina)' and o['modeBCoverSerpApi']['hasInlineImage'] and o['modeBCoverPromptHint']['tierHeader'] == 'cover+L0+L1(ddg+jina)' and o['modeBTextOnly']['tierHeader'] == 'L0+L1(ddg+jina)' and o['modeBTextOnly']['hasInlineImage'] is False and o['modeBNoTitleNoLeak']['s1Calls'] == 0 and o['modeBCoverMissFallback']['llmCalls'] == 1, 'API：模式 B 封面補位、純文字篩書、未填不誤搜與零命中保留封面全數通過')
+    check(o['modeBCoverSerpApi']['tierHeader'] == 'cover+L0+L1(serpapi+jina)' and o['modeBCoverSerpApi']['hasInlineImage'] and o['modeBCoverPromptHint']['tierHeader'] == 'cover+L0+L1(ddg+jina)' and o['modeBTextOnly']['tierHeader'] == 'L0+L1(ddg+jina)' and o['modeBTextOnly']['hasInlineImage'] is False and o['modeBNoTitleNoLeak']['s1Calls'] == 0 and '模式 B 附圖拆書分析' in o['modeBNoTitleNoLeak']['sentPrompt'] and o['modeBL0Gate']['tierHeader'] == 'cover+L0' and '辨識把握度' in o['modeBL0Gate']['sentPrompt'] and o['modeBCoverMissFallback']['llmCalls'] == 1, 'API：模式 B 封面補位、MODE_B_IMAGE_NOTE、L0 把關、純文字拆書、未填不誤搜與零命中保留封面全數通過')
 
 if __name__ == '__main__':
     main()

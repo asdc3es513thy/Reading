@@ -272,6 +272,7 @@ const hasImgPart = body => {
 // 0. 模型設定檔檢查
 assert.equal(VERCEL_REGION, 'iad1');
 assert.equal(GEMINI_MODEL.id, 'gemini-4-hydrogen');
+assert.equal(GEMINI_MODEL.maxImages, 3);
 assert.equal(GEMINI_MODEL.defaultThinking, 'LOW');
 assert.equal(GEMINI_MODEL.digestThinking, 'LOW');
 assert.equal(GEMINI_MODEL.maxOutputTokens, 65536);
@@ -313,8 +314,16 @@ const cfgJson = await api.GET().json();
 out.cfg = cfgJson;
 out.wrongPass = (await post({pass: 'nope', prompt: 'p'})).status;
 out.noPrompt = (await post({pass: 'secret', prompt: ''})).status;
-out.tooMany = (await post({pass: 'secret', prompt: 'p', images: Array(5).fill({type: 'image/png', data: 'AA=='})})).status;
+out.tooMany = (await post({pass: 'secret', prompt: 'p', images: Array(4).fill({type: 'image/png', data: 'AA=='})})).status;
 out.badType = (await post({pass: 'secret', prompt: 'p', images: [{type: 'image/gif', data: 'AA=='}]})).status;
+const b3i = seen.length;
+const r3i = await post({pass: 'secret', prompt: '三圖測試', images: Array(3).fill({type: 'image/png', data: 'AAAA'})});
+await readLines(r3i);
+const req3i = seen.slice(b3i).find(x => isGeminiPath(x.path));
+out.threeImages = {
+  status: r3i.status,
+  imgCount: (req3i?.body?.contents?.[0]?.parts || []).filter(x => x.inlineData && x.inlineData.mimeType?.startsWith('image/')).length
+};
 
 // 3. 黑名單：中國 AI、OpenRouter / NVIDIA / Nemotron / Mistral / Gemma / :free / 非 hydrogen 一律攔截（0 次上游呼叫）
 const blockedModels = [
@@ -555,7 +564,7 @@ out.modeAImageSkip = {
 };
 
 b4 = seen.length;
-const mbPrompt = '你是閱讀協作者\n上一張圖的書名：舊書甲；章節：沒有\n這是封面、目錄或前言，用途是篩書。用戶未讀內文，沒有重述。\n用戶指明的篩書書名／線索：刻意練習\n開頭三行固定格式，每行一項：';
+const mbPrompt = '你是閱讀協作者\n這是書籍拆解分析（封面、目錄、封底或內頁；支援 1–3 張相片或純文字書名）。用戶未讀完內文，沒有重述。\n用戶指明的篩書書名／線索：刻意練習\n開頭極簡辨識列（區塊 0，不要加【】標題）：';
 const mbRes = await post({pass: 'secret', prompt: mbPrompt, images: [{type: 'image/png', data: 'AAAA'}], search: true, mode: 'B', query: '刻意練習'});
 await readLines(mbRes);
 const mbLlm = seen.slice(b4).find(x => isGeminiPath(x.path));
@@ -584,12 +593,24 @@ out.modeBTextOnly = {
 };
 
 b4 = seen.length;
-const mbNoTitlePrompt = '你是閱讀協作者\n上一張圖的書名：刻意練習；章節：第一章\n這是封面、目錄或前言，用途是篩書。用戶未讀內文，沒有重述。\n開頭三行固定格式，每行一項：';
+const mbNoTitlePrompt = '你是閱讀協作者\n這是書籍拆解分析（封面、目錄、封底或內頁；支援 1–3 張相片或純文字書名）。用戶未讀完內文，沒有重述。\n附圖共 1 張。';
 const mbNoTitleRes = await post({pass: 'secret', prompt: mbNoTitlePrompt, images: [{type: 'image/png', data: 'AAAA'}], search: true, mode: 'B'});
 await mbNoTitleRes.text();
+const mbNoTitleLlm = seen.slice(b4).find(x => isGeminiPath(x.path));
 out.modeBNoTitleNoLeak = {
   tierHeader: mbNoTitleRes.headers.get('x-retrieval-tier'),
-  s1Calls: seen.slice(b4).filter(x => isStage1Path(x.path)).length
+  s1Calls: seen.slice(b4).filter(x => isStage1Path(x.path)).length,
+  sentPrompt: mbNoTitleLlm ? msgText(mbNoTitleLlm.body) : ''
+};
+
+s1Mode = 'l0only';
+b4 = seen.length;
+const mbL0Res = await post({pass: 'secret', prompt: mbPrompt, images: [{type: 'image/png', data: 'AAAA'}], search: true, mode: 'B', query: '刻意練習'});
+await readLines(mbL0Res);
+const mbL0Llm = seen.slice(b4).find(x => isGeminiPath(x.path));
+out.modeBL0Gate = {
+  tierHeader: mbL0Res.headers.get('x-retrieval-tier'),
+  sentPrompt: mbL0Llm ? msgText(mbL0Llm.body) : ''
 };
 
 s1Mode = 'empty';
@@ -623,10 +644,13 @@ assert.equal(out.cfg.serverTimeoutMs, 180000);
 assert.equal(out.cfg.fetchTimeoutMs, 185000);
 assert.equal(out.cfg.digestBatchSize, 4);
 assert.equal(out.cfg.digestGapMs, 15000);
+assert.equal(out.cfg.maxImages, 3);
 assert.equal(out.wrongPass, 401);
 assert.equal(out.noPrompt, 400);
 assert.equal(out.tooMany, 413);
 assert.equal(out.badType, 400);
+assert.equal(out.threeImages.status, 200);
+assert.equal(out.threeImages.imgCount, 3);
 assert.equal(out.chineseFlags, true);
 assert.equal(out.blockedModelLlmCalls, 0);
 assert.ok(out.blockedModelChecks.every(x => x.threw && x.http === 400 && x.error === 'model_not_allowed'));
@@ -695,6 +719,11 @@ assert.equal(out.legacyCalls, 0);
 // Stage 1 斷言
 assert.equal(out.shortCircuit.tierHeader, 'short_circuit');
 assert.equal(out.shortCircuit.llmCalls, 0);
+assert.ok(out.shortCircuit.text.includes('辨識把握度：低'));
+assert.ok(out.shortCircuit.text.includes('無法確認全書內容'));
+assert.ok(out.shortCircuit.text.includes('【區塊 1：原書視角】'));
+assert.ok(out.shortCircuit.text.includes('【區塊 2：以我角度】'));
+assert.ok(out.shortCircuit.text.includes('【區塊 3：蘇格拉底式提問】'));
 assert.ok(out.shortCircuit.text.includes('[未驗證—缺來源]'));
 assert.equal(out.userTextBranch.tierHeader, 'user_text');
 assert.equal(out.userTextBranch.s1Calls, 0);
@@ -720,6 +749,11 @@ assert.equal(out.modeBTextOnly.llmCalls, 1);
 assert.equal(out.modeBTextOnly.hasInlineImage, false);
 assert.equal(out.modeBNoTitleNoLeak.tierHeader, 'user_text');
 assert.equal(out.modeBNoTitleNoLeak.s1Calls, 0);
+assert.ok(out.modeBNoTitleNoLeak.sentPrompt.includes('模式 B 附圖拆書分析'));
+assert.ok(!out.modeBNoTitleNoLeak.sentPrompt.includes('一律標註 [未驗證—缺來源] 並硬拒答'));
+assert.equal(out.modeBL0Gate.tierHeader, 'cover+L0');
+assert.ok(out.modeBL0Gate.sentPrompt.includes('僅命中 L0 公共書目底盤'));
+assert.ok(out.modeBL0Gate.sentPrompt.includes('以區塊 0 的「辨識把握度」把關'));
 assert.equal(out.modeBCoverMissFallback.tierHeader, 'user_text');
 assert.equal(out.modeBCoverMissFallback.llmCalls, 1);
 
