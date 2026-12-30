@@ -8,11 +8,12 @@ export const GEMINI_MODEL = Object.freeze({
   endpoint: 'https://generativelanguage.googleapis.com/v1/models/gemini-4-hydrogen:streamGenerateContent?alt=sse',
   modalities: Object.freeze(['text', 'image']),
   supportsImages: true,
-  // 思考檔位集中在此（日後可改為 'MEDIUM'）；gemini-4-hydrogen 不支援 'MINIMAL' 或關閉思考
+  maxImages: 3,
+  // 思考檔位集中在此（預設 'LOW' 確保速度，日後可單獨改為 'MEDIUM'）；gemini-4-hydrogen 不支援 'MINIMAL' 或關閉思考
   defaultThinking: 'LOW',
   digestThinking: 'LOW',
   validThinkingLevels: Object.freeze(['LOW', 'MEDIUM', 'HIGH', 'XHIGH']),
-  // 官方單次同步／串流輸出上限為 65536（思考與正文共用此上限，設高避免被截斷）
+  // 官方單次同步／串流輸出上限為 65536（思考與正文共用此上限，足夠完整輸出 6 個核心概念＋五步閱讀管線＋2 條蘇格拉底提問不被截斷）
   maxOutputTokens: 65536,
   digestMaxOutputTokens: 65536,
   // Vercel Fluid Compute Hobby 上限 300s；放寬至 200s，留出 20s 餘裕讓後端 180s 逾時先回傳結構化 504
@@ -20,7 +21,7 @@ export const GEMINI_MODEL = Object.freeze({
   serverTimeoutMs: 180000,
   totalBudgetMs: 190000,
   fetchTimeoutMs: 185000,
-  // 十種視覺筆記防撞牆節奏：循序分批（4 + 4 + 2 共 3 批），批間冷卻間隔 15 秒
+  // 十種視覺筆記防撞牆節奏（純手動觸發）：循序分批（4 + 4 + 2 共 3 批），批間冷卻間隔 15 秒
   digestBatchSize: 4,
   digestGapMs: 15000
 });

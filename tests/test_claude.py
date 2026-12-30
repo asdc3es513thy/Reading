@@ -45,9 +45,26 @@ MOCK = r"""
 """
 
 
-SCREEN = ('書名：《測試之書》\n章節：封面\n類型：論點書\n\n'
-          '【核心主張】主張一。\n核心概念：\n概念1 刻意練習：操作定義；支撐主張一；深入步驟：①②③\n'
-          '【背景與批評】批評。\n【第一性原理】推理。\n【解構】假設。\n【下一步】行動。')
+SCREEN = ('書名：測試之書｜作者：Anders Ericsson｜辨識把握度：高\n類型：論點書\n\n'
+          '【區塊 1：原書視角】\n'
+          '1. 作者思維：從可訓練的機制而非天賦解釋專家表現。\n'
+          '2. 書中重點：只有目標明確且具即時回饋的練習才有效。\n'
+          '3. 6 個核心概念：\n'
+          '概念1 刻意練習：操作定義｜關鍵機制／例子：學習區與即時回饋\n'
+          '概念2 心理表徵：內化判斷標準｜關鍵機制／例子：棋手復盤\n'
+          '概念3 學習區：略高於現況的挑戰｜關鍵機制／例子：逐級提升難度\n'
+          '概念4 即時回饋：縮短修正迴路｜關鍵機制／例子：教練糾錯\n'
+          '概念5 專注投入：高強度監控｜關鍵機制／例子：排除干擾\n'
+          '概念6 持續修正：依錯誤調整方法｜關鍵機制／例子：改變動作\n\n'
+          '【區塊 2：以我角度】\n'
+          '1. Entry Filter：值得深讀方法論章節。\n'
+          '2. Comprehension：因果鏈在回饋速度。\n'
+          '3. Deconstruction：高度依賴清晰回饋環境。\n'
+          '4. Reconstruction：先建立最小驗證指標。\n'
+          '5. Validation Loop：連續練習 3 天並追蹤錯誤率。\n\n'
+          '【區塊 3：蘇格拉底式提問】\n'
+          '1. 你目前的練習是重複還是有修正目標？\n'
+          '2. 若本週只能保留一個可驗證回饋指標，你選哪一個？')
 
 IMG = {
     'visualnotes': '題：測試\n節：刻意練習｜有目標\n點：每次只練一點\n節：回饋｜即時\n點：找教練',
@@ -87,7 +104,7 @@ def main():
         check(page.is_disabled('#askBtn') and '重述還差' in page.inner_text('#gateMsg'), '重述不足 20 字不可送出')
         check(page.evaluate('window.__claude.samples.length') == 0, '選相片後沒有自動送出')
         page.fill('#note', '')
-        check('封面／目錄：篩書' in page.inner_text('#gateMsg'), '未寫重述時提示封面要揀篩書')
+        check('拆書分析：書封／目錄／內頁' in page.inner_text('#gateMsg'), '未寫重述時提示可切換拆書分析')
 
         page.fill('#note', NOTE)
         page.click('#askBtn')
@@ -98,22 +115,18 @@ def main():
         say = page.inner_text('#say')
         check('覆蓋 2/3' in say and '講錯 1' in say, '答覆解析出覆蓋和講錯')
 
-        # 封面／目錄：不需重述，直接篩書
+        # 拆書分析：不需重述，單次輸出三大區塊（已移除自動視覺筆記勾選框）
         page.check('#modeB')
         page.set_input_files('#file', img)
-        check(page.is_enabled('#askBtn'), '篩書模式有相片即可送出')
-        check(not page.is_checked('#autoDg') and page.inner_text('#askBtn') == '篩書：核心主張', '篩書後自動生成十種視覺筆記預設不勾選')
-        page.check('#autoDg')
-        check(page.inner_text('#askBtn') == '篩書：核心主張＋十種視覺筆記', '手動勾選後篩書按鈕顯示連十種視覺筆記')
-        page.uncheck('#autoDg')   # 一鍵生成另在 test_local 測試；這裡只測篩書提問
-        check(page.inner_text('#askBtn') == '篩書：核心主張', '取消勾選回復篩書按鈕名稱')
+        check(page.is_enabled('#askBtn'), '拆書模式有相片即可送出')
+        check(page.query_selector('#autoDg') is None and page.inner_text('#askBtn') == '開始拆書分析', '已移除 #autoDg 並將按鈕改為「開始拆書分析」')
         page.evaluate("window.__claude.answer = " + json.dumps(SCREEN))
         page.click('#askBtn')
         page.wait_for_function('window.__claude.samples.length === 2')
         s = page.evaluate('window.__claude.samples[1]')
-        check('【核心主張】' in s['prompt'] and NOTE not in s['prompt'], '篩書提問用【核心主張】，不含重述')
-        check('核心概念：' in s['prompt'] and '深入步驟' in s['prompt'] and '不湊數' in s['prompt'], '篩書提問要求核心概念（最多五個、不湊數）及深入步驟')
-        check('[讀者貼入原文]' in s['prompt'] and '[未驗證—缺來源]' in s['prompt'] and '硬拒答' in s['prompt'] and '[原書主張]' in s['prompt'] and '[讀者拆解]' in s['prompt'], 'Claude 版篩書提問含事實閘門與無搜尋硬拒答規則')
+        check(all(k in s['prompt'] for k in ['【區塊 1：原書視角】', '【區塊 2：以我角度】', '【區塊 3：蘇格拉底式提問】']) and NOTE not in s['prompt'], '拆書提問含三大固定區塊且不含重述')
+        check('6 個核心概念' in s['prompt'] and 'Entry Filter' in s['prompt'] and 'Validation Loop' in s['prompt'] and '嚴格固定輸出 2 條' in s['prompt'], '拆書提問要求 6 個核心概念、五步閱讀管線與嚴格 2 條蘇格拉底提問')
+        check('無法確認全書內容' in s['prompt'] and '[讀者貼入原文]' in s['prompt'] and '[未驗證—缺來源]' in s['prompt'], 'Claude 版拆書提問含防幻覺閘門與低把握度警告要求')
         page.wait_for_function("document.getElementById('say').textContent.includes('已儲存')")
 
         # 同一本書的內文頁：帶入篩書時的核心概念

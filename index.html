@@ -146,6 +146,31 @@ details.chap>summary .n{color:var(--muted);font-weight:400;font-size:.85rem;whit
 .dg-nav button{min-width:96px}
 .tabs{position:sticky;top:0;z-index:20;background:rgba(7,11,16,.62);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
 @media (max-width:520px){.tabs{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none}.tabs::-webkit-scrollbar{display:none}.tabs a{flex:0 0 auto;scroll-snap-align:start;padding:8px 14px;white-space:nowrap}}
+/* 多圖預覽移除鈕＋拆書分析三大區塊折疊／跳轉／複製 */
+.thumb-item{position:relative;display:inline-flex}
+.thumb-rm{position:absolute;top:-6px;right:-6px;min-width:24px;min-height:24px;padding:0;border-radius:999px;background:rgba(7,11,16,.88);color:var(--ink);font-size:.85rem;line-height:1;display:inline-flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,.5)}
+.an-wrap{display:flex;flex-direction:column;gap:10px;min-width:0}
+.an-meta{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,.06);font-size:.88rem;overflow-wrap:anywhere}
+.an-jump{display:flex;gap:6px;flex-wrap:wrap}
+.an-jbtn{min-height:34px;padding:4px 10px;border-radius:999px;font-size:.84rem;background:var(--btn);color:var(--accent);white-space:nowrap}
+details.an-sec{border-radius:10px;background:rgba(255,255,255,.045);border-left:3px solid var(--accent);overflow:hidden;min-width:0}
+details.an-sec.an-s2{border-left-color:#8ab4f8}
+details.an-sec.an-s3{border-left-color:#f5c26b}
+details.an-sec>summary{list-style:none;display:flex;align-items:center;gap:8px;padding:10px 12px;cursor:pointer;font-weight:600;font-size:.94rem}
+details.an-sec>summary::-webkit-details-marker{display:none}
+details.an-sec>summary::before{content:"▾";display:inline-block;flex:none;color:var(--muted);rotate:-90deg}
+details.an-sec[open]>summary::before{rotate:0deg}
+details.an-sec::details-content{interpolate-size:allow-keywords;overflow:clip;contain:layout}
+details.an-sec:not([open])::details-content{block-size:0}
+@media (prefers-reduced-motion:no-preference){
+  details.an-sec>summary::before{transition:rotate .2s}
+  details.an-sec::details-content{transition:block-size .25s ease-in-out,content-visibility .25s allow-discrete,display .25s allow-discrete}
+}
+.an-body{padding:0 12px 12px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.95rem;margin:0}
+.copy-wrap{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
+.copy-tip{font-size:.84rem;color:var(--accent);opacity:0;transition:opacity .18s}
+.copy-tip[data-show="1"]{opacity:1}
+.copy-tip[data-fail="1"]{color:var(--danger)}
 </style>
 
 </head>
@@ -172,7 +197,7 @@ details.chap>summary .n{color:var(--muted);font-weight:400;font-size:.85rem;whit
       <fieldset class="seg">
         <legend>這一頁是</legend>
         <label><input type="radio" name="mode" value="A" id="modeA" checked><span>內文頁：先重述，後核對</span></label>
-        <label><input type="radio" name="mode" value="B" id="modeB"><span>封面／目錄：篩書</span></label>
+        <label><input type="radio" name="mode" value="B" id="modeB"><span>拆書分析：書封／目錄／內頁</span></label>
       </fieldset>
       <p class="msg" id="modeHint"></p>
       <div class="field" id="noteWrap">
@@ -180,7 +205,7 @@ details.chap>summary .n{color:var(--muted);font-weight:400;font-size:.85rem;whit
         <textarea id="note" maxlength="4000"></textarea>
         <p class="msg" id="noteCount"></p>
       </div>
-      <label class="f" id="screenBookWrap" hidden>書名／作者（或書評網址）— 網頁版可免附相片直接作純文字篩書，或拍封面時填上供後端檢索書目與書評<input type="text" id="screenBook" list="bookNames" maxlength="200" placeholder="例如：刻意練習 Anders Ericsson（若已拍詳細目錄可留空）"></label>
+      <label class="f" id="screenBookWrap" hidden>書名／作者（或書評網址）— 網頁版可免附相片直接輸入書名分析，或拍書封＋目錄／封底（最多 3 張）搭配書名檢索<input type="text" id="screenBook" list="bookNames" maxlength="200" placeholder="例如：刻意練習 Anders Ericsson（若已拍詳細目錄可留空）"></label>
       <label class="pick" id="pickLabel"><input type="file" id="file" accept="image/jpeg,image/png,image/webp" multiple><span id="pickText"></span></label>
       <div class="thumbs nozoom" id="preview" hidden></div>
       <details class="opt">
@@ -189,7 +214,6 @@ details.chap>summary .n{color:var(--muted);font-weight:400;font-size:.85rem;whit
       </details>
       <label class="f" id="passWrap" hidden>通行碼（Vercel 設定的 APP_PASSCODE，只存在這部裝置）<input type="password" id="pass" autocomplete="off" maxlength="200"></label>
       <label class="check"><input type="checkbox" id="calm"><span id="calmLabel">這次閱讀前有入定</span></label>
-      <label class="check" id="autoDgWrap" hidden><input type="checkbox" id="autoDg" autocomplete="off"><span>篩書後自動生成十種視覺筆記</span></label>
       <p class="msg" id="gateMsg" hidden></p>
       <div class="row">
         <button class="primary" id="askBtn" type="submit">核對我的重述</button>
@@ -208,7 +232,7 @@ details.chap>summary .n{color:var(--muted);font-weight:400;font-size:.85rem;whit
     <section class="card" id="dgCard" hidden>
       <div class="row between"><div class="row"><h2>全書整理：十種版式</h2><span class="tag dim" id="dgStale" hidden>有新筆記可更新</span></div><button type="button" id="dgAllBtn" class="small primary" hidden>一鍵生成全部十種</button></div>
       <p class="msg" id="dgAllSay" hidden aria-live="polite"></p>
-      <p class="msg">篩書時可手動勾選自動生成十種版式，或揀一本書按「一鍵生成全部十種」分批生成，或在單一版式按「生成」。左右掃動切換版式。AI 只用這本書已存的重述和答覆；未讀的部分不會出現。</p>
+      <p class="msg">純手動觸發：揀一本書按「一鍵生成全部十種」分批生成（4+4+2，批間冷卻 15 秒），或在單一版式按「生成」，不會在拆書分析後自動觸發。左右掃動切換版式。AI 只用這本書已存的記錄；未讀的部分不會出現。</p>
       <div class="dg-books" id="dgBooks" role="group" aria-label="揀書"></div>
       <div id="dgBox"></div>
     </section>
@@ -466,7 +490,7 @@ details.chap>summary .n{color:var(--muted);font-weight:400;font-size:.85rem;whit
 
   <footer class="foot">
     <p class="msg" id="whereAmI"></p>
-    <p class="msg">版本 2026-12-30 · a16ddf4 · 原始檔：<a class="link" href="https://github.com/asdc3es513thy/Reading" target="_blank" rel="noopener">GitHub Reading</a></p>
+    <p class="msg">版本 2026-12-30 · 8e77f6b · 原始檔：<a class="link" href="https://github.com/asdc3es513thy/Reading" target="_blank" rel="noopener">GitHub Reading</a></p>
   </footer>
 </div>
 
@@ -477,7 +501,7 @@ const $ = id => document.getElementById(id);
 const NOCHAP = '未分章', NOBOOK = '未分類';
 const DAY = 864e5, IV = [1, 3, 7, 21, 60], WIP = 3, MIN_NOTE = 20, MIN_GROUP = 15, FLIP_MS = 3 * 36e5;
 const CLAUDE_URL = 'https://claude.ai/artifact/BpatGZuPqyWHMYNGSt6ksF', PAGES_URL = 'https://asdc3es513thy.github.io/Reading/';
-const DRAFT_KEY = 'reading-log:draft-note', AUTO_DG_KEY = 'reading-log:auto-dg';
+const DRAFT_KEY = 'reading-log:draft-note';
 const S = {entries: [], cards: [], sessions: [], flip: null, db: null, sample: null, assets: null, downloads: null, local: false,
   maxImg: 0, files: [], prevUrls: [], busy: false, ctl: null, open: {}, le: false, lc: false, ls: false,
   web: false, recsBusy: false, recsTried: false,
@@ -588,22 +612,119 @@ function pull(t, label){
   if (/未能判斷|無法判斷|^(不明|未提供|沒有|無)$/.test(v)) v = '';
   return {v, text: t.slice(0, m.index) + t.slice(m.index + m[0].length)};
 }
-const SECTIONS = ['核對', '核心主張', '理解', '背景與批評', '證據檢查', '第一性原理', '解構', '下一步'];
+const SECTIONS = ['區塊 1：原書視角', '區塊 2：以我角度', '區塊 3：蘇格拉底式提問', '原書視角', '以我角度', '蘇格拉底式提問', '核對', '核心主張', '理解', '背景與批評', '證據檢查', '第一性原理', '解構', '下一步'];
+const BLOCK_DEFS = [
+  {num: 1, id: 'b1', re: /【\s*(?:區塊\s*1\s*[:：]\s*)?原書視角\s*】/, label: '區塊 1：原書視角', short: '1 原書視角'},
+  {num: 2, id: 'b2', re: /【\s*(?:區塊\s*2\s*[:：]\s*)?以我角度(?:[（(][^）)]*[）)])?\s*】/, label: '區塊 2：以我角度（五步閱讀管線）', short: '2 以我角度'},
+  {num: 3, id: 'b3', re: /【\s*(?:區塊\s*3\s*[:：]\s*)?蘇格拉底式提問(?:[（(][^）)]*[）)])?\s*】/, label: '區塊 3：蘇格拉底式提問', short: '3 蘇格拉底提問'}
+];
+function parseMetaPipe(head){
+  const out = {title: '', author: '', confidence: ''};
+  for (const rawLine of String(head || '').split('\n')) {
+    const line = rawLine.trim();
+    if (!/[｜|]/.test(line)) continue;
+    const parts = line.split(/[｜|]/).map(s => s.trim()).filter(Boolean);
+    if (parts.length < 2) continue;
+    let matchedLabel = false;
+    for (const seg of parts) {
+      const m = /^(書名|作者|辨識把握度|把握度)\s*[:：]\s*(.+)$/.exec(seg);
+      if (!m) continue;
+      matchedLabel = true;
+      const k = m[1], v = m[2].replace(/[《》「」*]/g, '').trim();
+      if (k === '書名' && !/^(未能判斷|無法判斷|不明)$/.test(v)) out.title = v;
+      else if (k === '作者' && !/^(未能判斷|無法判斷|不明|無)$/.test(v)) out.author = v;
+      else if (k === '辨識把握度' || k === '把握度') {
+        const c = /([高中低])/.exec(v); if (c) out.confidence = c[1];
+      }
+    }
+    if (!matchedLabel && parts.length >= 3 && /^[高中低]$/.test(parts[2].replace(/[（(][^）)]*[）)]/g, '').trim())) {
+      if (!/^(未能判斷|無法判斷|不明)$/.test(parts[0])) out.title = parts[0].replace(/[《》「」*]/g, '').trim();
+      if (!/^(未能判斷|無法判斷|不明|無)$/.test(parts[1])) out.author = parts[1].replace(/[《》「」*]/g, '').trim();
+      out.confidence = parts[2].replace(/[（(][^）)]*[）)]/g, '').trim()[0];
+    }
+    if (out.title || out.author || out.confidence) break;
+  }
+  return out;
+}
+function parseBookAnalysis(raw, entry){
+  const t = String(raw || '').trim();
+  if (!t) return null;
+  const hits = [];
+  for (const def of BLOCK_DEFS) {
+    const m = def.re.exec(t);
+    if (m) hits.push({...def, start: m.index, bodyStart: m.index + m[0].length});
+  }
+  if (!hits.length) return null;
+  hits.sort((a, b) => a.start - b.start);
+  const head = t.slice(0, hits[0].start).trim();
+  const meta = parseMetaPipe(head);
+  const title = cleanTitle(meta.title || pull(head, '書名').v || (entry && entry.bookTitle) || '');
+  const author = (meta.author || pull(head, '作者').v || (entry && entry.author) || '').slice(0, 80);
+  const confRaw = meta.confidence || pull(head, '辨識把握度').v || (entry && entry.confidence) || '';
+  const confMatch = /([高中低])/.exec(confRaw);
+  const confidence = confMatch ? confMatch[1] : '';
+  const warnMatch = /無法確認全書內容[^\n]*/.exec(t);
+  const warning = warnMatch ? warnMatch[0].trim() : (confidence === '低' ? '無法確認全書內容，建議補拍目錄頁、封底簡介或貼上段落再分析' : '');
+  const blocks = hits.map((h, i) => ({
+    num: h.num, id: h.id, label: h.label, short: h.short,
+    body: t.slice(h.bodyStart, i + 1 < hits.length ? hits[i + 1].start : undefined).trim()
+  }));
+  return {title, author, confidence, warning, blocks};
+}
+function blockBody(raw, num){
+  const an = parseBookAnalysis(raw);
+  const b = an && an.blocks.find(x => x.num === num);
+  return b ? b.body : '';
+}
+function toAnalysisMarkdown(e){
+  const an = parseBookAnalysis(e.answer, e), bk = an && an.title ? an.title : (cleanTitle(e.bookTitle) || '');
+  const L = [];
+  if (bk) L.push('# 《' + bk + '》', '');
+  if (an) {
+    const meta = [];
+    if (an.author) meta.push('- 作者：' + an.author);
+    if (an.confidence) meta.push('- 辨識把握度：' + an.confidence);
+    if (e.bookType) meta.push('- 類型：' + e.bookType);
+    if (meta.length) L.push(...meta, '');
+    if (an.warning) L.push('> ' + an.warning, '');
+    for (const b of an.blocks) L.push('## ' + b.label, '', b.body || '（無內容）', '');
+  } else {
+    const meta = [];
+    if (e.chapter) meta.push('- 章節：' + e.chapter);
+    if (e.bookType) meta.push('- 類型：' + e.bookType);
+    if (e.cover) meta.push('- 覆蓋：' + e.cover.hit + '/' + e.cover.total + (e.wrong != null ? '｜講錯：' + e.wrong : ''));
+    if (meta.length) L.push(...meta, '');
+    const body = String(e.answer || '').replace(/【([^】]+)】/g, '## $1').trim();
+    L.push(body, '');
+  }
+  if (e.engine) L.push('---', '答覆來源：' + e.engine);
+  return L.join('\n').trim();
+}
 function parseAnswer(raw){
   const t = String(raw || '');
+  const is3Block = BLOCK_DEFS.some(d => d.re.test(t));
   let i = -1;
-  for (const s of SECTIONS) { const k = t.indexOf('【' + s + '】'); if (k >= 0 && (i < 0 || k < i)) i = k; }
+  if (is3Block) {
+    for (const d of BLOCK_DEFS) { const m = d.re.exec(t); if (m && (i < 0 || m.index < i)) i = m.index; }
+  } else {
+    for (const s of SECTIONS) { const k = t.indexOf('【' + s + '】'); if (k >= 0 && (i < 0 || k < i)) i = k; }
+  }
   let head = i >= 0 ? t.slice(0, i) : t;
   const body = i >= 0 ? t.slice(i).trim() : '', o = {};
-  for (const [k, label] of [['title', '書名'], ['chapter', '章節'], ['type', '類型'], ['cover', '覆蓋'], ['wrong', '講錯']]) { const r = pull(head, label); o[k] = r.v; head = r.text; }
-  o.text = [head.replace(/\n{3,}/g, '\n\n').trim(), body].filter(Boolean).join('\n\n');
-  o.title = cleanTitle(o.title);
+  const meta = parseMetaPipe(head);
+  for (const [k, label] of [['title', '書名'], ['chapter', '章節'], ['type', '類型'], ['cover', '覆蓋'], ['wrong', '講錯'], ['author', '作者'], ['confidence', '辨識把握度']]) { const r = pull(head, label); o[k] = r.v; head = r.text; }
+  o.title = cleanTitle(meta.title || o.title);
+  o.author = (meta.author || o.author || '').replace(/[《》「」*]/g, '').trim().slice(0, 80);
+  const cm = /([高中低])/.exec(meta.confidence || o.confidence || '');
+  o.confidence = cm ? cm[1] : '';
   o.chapter = o.chapter.replace(/[《》「」*]/g, '').trim().slice(0, 60);
+  if (!o.chapter && is3Block) o.chapter = '拆書分析';
   o.type = /基礎/.test(o.type) ? '基礎書' : /論點/.test(o.type) ? '論點書' : '';
   const c = /(\d+)\s*[\/／]\s*(\d+)/.exec(toHalf(o.cover));
   o.cover = c && +c[2] > 0 && +c[1] <= +c[2] ? {hit: +c[1], total: +c[2]} : null;
   const w = /\d+/.exec(toHalf(o.wrong));
   o.wrong = w ? +w[0] : null;
+  o.text = is3Block ? t.trim() : [head.replace(/\n{3,}/g, '\n\n').trim(), body].filter(Boolean).join('\n\n');
   return o;
 }
 function section(text, name){
@@ -613,8 +734,54 @@ function section(text, name){
   return t.slice(i + tag.length, j < 0 ? undefined : j).trim();
 }
 
-/* ---------- prompt: five sections, built on the method ---------- */
+/* ---------- prompt: Mode B (3-block single request) & Mode A (5-section verification) ---------- */
 function buildPrompt(mode, c, note, nImg){
+  const titleRule = '書名：只寫書名本身，不加原文書名、作者或括號；判斷不到但與上一張圖屬同一本書就沿用上一張的書名；否則寫「未能判斷」。';
+  if (mode === 'B') {
+    const perspective = c.question || '個人高槓桿決策與實戰應用';
+    return [
+      '你是閱讀協作者，角色是核對者和對手，不是講解員。不要迎合用戶，不要寫官方簡介套話或空泛雞湯。',
+      '',
+      '這是書籍拆解分析（封面、目錄、封底或內頁；支援 1–3 張相片或純文字書名）。用戶未讀完內文，沒有重述。',
+      ...(c.screenBook ? ['用戶指明的篩書書名／線索：' + c.screenBook] : []),
+      '用戶當前要解決的問題：' + (c.question || '未提供'),
+      '以我角度的預設視角：' + perspective + '（若用戶有填問題，必須優先緊扣該問題推演；留空則嚴格使用「個人高槓桿決策與實戰應用」，禁止空泛雞湯）。',
+      nImg ? '附圖共 ' + nImg + ' 張（書封、目錄、封底或內頁）。' : '這次沒有附圖。',
+      '',
+      c.web
+        ? '事實與防幻覺閘門：網頁版由後端獨立檢索提供證據包（你處於純推理階段，不可假裝自行上網搜尋）。凡屬原書內容必須依據附圖或系統證據包，以來源標籤 [已檢索確認] 或 [讀者貼入原文] 標註；若可清楚辨識該書且你對全書實際內容具高／中把握度（或附圖／證據包已含目錄、封底或內容摘要），請完整輸出區塊 1 至區塊 3；若圖片模糊無法辨識，或該書屬冷門／新書導致你對書中實際內容把握度為「低」，必須將辨識把握度標為「低」，立刻寫出「無法確認全書內容，建議補拍目錄頁、封底簡介或貼上段落再分析」，並標 [未驗證—缺來源]，嚴禁憑書名腦補「書中重點」與「6 個核心概念」。'
+        : '事實與防幻覺閘門：你不能上網，不要假裝查過。附圖明確可見文字標 [讀者貼入原文]；若可清楚辨識該書且你對全書實際內容具高／中把握度（或附圖已提供目錄、封底或正文），請完整輸出區塊 1 至區塊 3；若圖片模糊無法辨識，或該書屬冷門／新書導致你對書中實際內容把握度為「低」，必須將辨識把握度標為「低」，立刻寫出「無法確認全書內容，建議補拍目錄頁、封底簡介或貼上段落再分析」，並標 [未驗證—缺來源]，嚴禁憑書名腦補「書中重點」與「6 個核心概念」。',
+      '',
+      '格式要求：繁體中文純文字，不用 Markdown 符號（不用 #、*）；除以下三個固定區塊標題外，內文嚴禁使用任何【…】符號（標籤只用 […] 或「…」）。不要開場白、總結或免責段落；同一個意思不要重複。',
+      '',
+      '請嚴格透過這 1 次回覆依序輸出「區塊 0」與三大固定區塊：',
+      '',
+      '開頭極簡辨識列（區塊 0，不要加【】標題）：',
+      '第 1 行固定寫：書名：只寫書名本身（無法辨識寫「未能判斷」）｜作者：作者名（無法辨識寫「未能判斷」）｜辨識把握度：高 或 中 或 低',
+      '第 2 行固定寫：類型：基礎書 或 論點書 或 未能判斷（基礎書＝補基線知識；論點書＝提出可被測試或反駁的主張）',
+      '若辨識把握度為「低」，第 3 行必須固定寫：無法確認全書內容，建議補拍目錄頁、封底簡介或貼上段落再分析',
+      '',
+      '【區塊 1：原書視角】',
+      '（若把握度為「低」且缺來源，直接寫 [未驗證—缺來源] 與上述補拍建議，嚴禁腦補以下 3 點。）',
+      '1. 作者思維：作者寫這本書的核心底層世界觀、假設前提與切入視角（不寫官方簡介套話）。',
+      '2. 書中重點：濃縮全書最關鍵的主軸論點（精簡列點，直指核心）。',
+      '3. 6 個核心概念：精準列出 6 個具代表性的核心概念，每個一行，格式固定為：',
+      '概念1 名稱：一句話本質定義｜關鍵機制／例子：…（依序寫到概念6；若有缺來源之概念請標 [未驗證—缺來源]，絕不硬湊編造）',
+      '',
+      '【區塊 2：以我角度】',
+      '（必須緊扣「' + perspective + '」推演；若原書內容缺來源，只交代要如何補拍／驗證，不得憑書名硬套。）',
+      '1. Entry Filter（進入過濾器）：判斷這本書值不值得深讀、該精讀哪部分／跳過哪部分、過濾掉什麼雜訊。',
+      '2. Comprehension（準確理解）：用白話重述作者論證的真實因果鏈，並點出最容易被讀者誤解的盲點。',
+      '3. Deconstruction（解構）：拆出這套理論背後的隱含前提、邊界條件與適用限制（在什麼情況下會失效）。',
+      '4. Reconstruction（重構）：跳出原書框架，將 6 個核心概念重組為適用於「' + perspective + '」的執行模型／策略。',
+      '5. Validation Loop（驗證迴路）：給出 1–2 個可在現實中立刻執行的「最小驗證動作」與明確的成功／反證指標。',
+      '',
+      '【區塊 3：蘇格拉底式提問】',
+      '嚴格固定輸出 2 條高穿透力的蘇格拉底式反問（編號 1. 與 2.；不可問是非題或空泛感想題，不給答案、不暗示答案）：',
+      '1. 挑戰用戶既有思維慣性或原書最脆弱的隱含假設。',
+      '2. 把書中核心概念逼向用戶現實情境中的具體取捨。'
+    ].join('\n');
+  }
   const head = [
     '你是閱讀協作者，角色是核對者和對手，不是講解員。不要迎合用戶。',
     '',
@@ -635,7 +802,6 @@ function buildPrompt(mode, c, note, nImg){
     '',
     '格式：繁體中文純文字，不用 Markdown 符號（不用 #、*、-）；五個小節標題以外，答覆節內嚴禁使用任何【…】符號（所有標籤只用 […] 或「…」）。不要開場白、總結或免責段落；同一個意思不要在不同小節重複。'
   ];
-  const titleRule = '書名：只寫書名本身，不加原文書名、作者或括號；判斷不到但與上一張圖屬同一本書就沿用上一張的書名；否則寫「未能判斷」。';
   const middle = [
     '【背景與批評】先確認來源標籤（[已檢索確認]、[讀者貼入原文] 或 [未驗證—缺來源]），區分 [原書主張] 與 [讀者拆解]。分析這些主張靠什麼證據成立、證據有多強、有沒有倖存者偏差；領域內已知的主要批評或相反證據；同主題有沒有證據更強的書或研究；無來源可查證的部分一律標 [未驗證—缺來源] 並拒答不腦補。',
     '【第一性原理】以讀者睇書視角深入拆解最重要的一個 [原書主張]（若缺來源則標 [未驗證—缺來源] 並硬拒答，不腦補）。先用 [讀者拆解] 把該 [原書主張] 改寫成一行「投入 X → 經機制 M → 產出 Y，受限於約束 C」，刪去「高手」「有效」「全面提升」這類沒有操作定義的詞。然後分四步寫出完整的思考過程和具體推理（本節內嚴禁再出現標題用的粗方括號，所有標籤只用 […] 或「…」）：',
@@ -647,22 +813,6 @@ function buildPrompt(mode, c, note, nImg){
     '（四）對照作者：比較 [讀者拆解] 五環推導結果與 [原書主張]，指出一致和不一致之處，以及不一致出在「鏈1」至「鏈5」哪一環。',
     '【解構】以 [讀者拆解] 寫出最致命的一至兩個隱含假設，每個都必須專屬這個主張的機制。寫完先做替換測試：把方法名換成另一種方法（例如「多做練習」「早睡早起」）後句子仍然通順，就是萬用批評，刪掉重寫；「受多種因素影響」「因人而異」「需要大量練習」「沒有提供證據」一類都不算。逐個說明如果不成立，第一性原理五環鎖鏈在哪一環斷開、結果變成怎樣；再寫適用範圍在哪裡結束。'
   ];
-  if (mode === 'B') return head.concat([
-    '這是封面、目錄或前言，用途是篩書。用戶未讀內文，沒有重述。',
-    ...(c.screenBook ? ['用戶指明的篩書書名／線索：' + c.screenBook] : []),
-    c.web
-      ? '圖中資料少時，結合系統檢索證據包（若有）與附圖可見文字分析：核心主張嚴格按 [已檢索確認] 與 [讀者貼入原文] 寫，不要只從書名和副標題腦補；背景與批評只引用證據包或附圖可查證的批評者與論點；第一性原理和解構針對這本書可驗證的 [原書主張] 推導，若證據包與附圖均無法查證，一律標 [未驗證—缺來源] 並硬拒答。'
-      : '圖中資料少且無搜尋：嚴守事實閘門，附圖封面或目錄未展示的全書論點、章節與核心概念，一律標 [未驗證—缺來源] 並硬拒答、不腦補；只對附圖 [讀者貼入原文] 明確寫出的內容做分析，若僅有封面且無可驗證論點，在各節直接標 [未驗證—缺來源] 並說明需補拍目錄、前言或內文頁。',
-    '開頭三行固定格式，每行一項：',
-    titleRule,
-    '章節：寫「封面」「目錄」或「前言」。',
-    '類型：基礎書 或 論點書（基礎書＝補基線知識；論點書＝提出可被測試或反駁的主張）。',
-    '然後依次寫以下五節，標題獨立成行：',
-    '【核心主張】先寫一行「[書籍事實與核心概念閘門]：」總結本頁可用來源（[已檢索確認]／[讀者貼入原文]）與缺來源拒答範圍（[未驗證—缺來源]）。再列出全書的 [原書主張]，最多五個，有幾個寫幾個，不湊數；每個一句，標來源標籤並附作者理由；最後用一句說明整體論證結構（無來源則標 [未驗證—缺來源] 並拒答）。',
-    '然後另起一行寫「核心概念：」，列出理解全書必須掌握的概念，最多五個，有幾個寫幾個，不湊數；每個概念一行：「概念N 名稱：[來源標籤] 操作定義（一句，不用口號）；支撐哪個核心主張；深入步驟：① 讀的時候找哪一類原文定義或例子 ② 用甚麼反例或邊界條件測試它 ③ 怎樣接到用戶的問題，寫成一個可觀察的預測」。步驟要專屬這個概念，換成另一個概念仍然通順的就重寫；圖中看不到且未檢索到的概念，標 [未驗證—缺來源] 並停止補充，不得腦補。'
-  ], middle, [
-    '【下一步】行動：按用戶的問題判斷這本書值不值得讀（值得、不值得，或要先確認甚麼），附一句理由。蘇格拉底式提問：三條讀這本書時應帶住的開放問題，層層遞進，不給答案、不暗示答案，目的是引發好奇心。'
-  ]).join('\n');
   return head.concat([
     '這是內文頁。用戶已合上書，先自己寫了重述：',
     '「' + note + '」',
@@ -691,42 +841,50 @@ function ctx(){
   const last = S.entries[0], t = last ? bookOf(last) : '';
   return {title: t === NOBOOK ? '' : t, chapter: last ? (last.chapter || '') : '', question: $('goal').value.trim(), screenBook: $('screenBook').value.trim(), concepts: conceptsOf(t), web: S.web};
 }
-// 同一本書最近一次篩書答覆中的「核心概念」，供內文頁核對時對照
+// 同一本書最近一次拆書／篩書答覆中的「核心概念」，供內文頁核對時對照（相容新版三大區塊與舊版五節）
 function conceptsOf(t){
   if (!t || t === NOBOOK) return '';
   for (const e of S.entries) {
     if (e.mode !== 'B' || bookOf(e) !== t) continue;
-    const sec = section(e.answer, '核心主張'), i = sec.indexOf('核心概念');
-    if (i >= 0) return sec.slice(i + 4).replace(/^[：:\s]+/, '').trim().slice(0, 1500);
+    const secNew = blockBody(e.answer, 1);
+    if (secNew) {
+      const m = /(?:6\s*個)?核心概念\s*[:：]?\s*([\s\S]*)/.exec(secNew);
+      if (m && m[1].trim()) return m[1].trim().slice(0, 1800);
+    }
+    const secOld = section(e.answer, '核心主張'), i = secOld.indexOf('核心概念');
+    if (i >= 0) return secOld.slice(i + 4).replace(/^[：:\s]+/, '').trim().slice(0, 1500);
   }
   return '';
 }
 
 /* ---------- composer ---------- */
 const curMode = () => document.querySelector('input[name="mode"]:checked').value === 'B' ? 'B' : 'A';
+const imgCap = () => Math.max(1, Math.min(S.maxImg || 3, 3));
 function flipNow(){ const f = S.flip; return f && f.at && Date.now() - f.at < FLIP_MS ? f : null; }
 function gate(){
   const mode = curMode(), n = plain($('note').value).length, sb = plain($('screenBook').value).length;
   if (mode === 'B' && S.web) {
-    if (!S.files.length && !sb) return {ok: false, msg: '請上載封面／目錄相片，或在上面輸入書名／作者（或書評網址）作純文字篩書。'};
+    if (!S.files.length && !sb) return {ok: false, msg: '請上載 1–3 張書籍相片（書封／目錄／封底／內頁），或在上面輸入書名／作者作純文字分析。'};
     return {ok: true, msg: ''};
   }
-  if (!S.files.length) return {ok: false, msg: mode === 'A' ? '寫好重述後，打開書影低這一頁，才可交 Claude 核對。' : '先上載封面、目錄或前言的相片。'};
-  if (mode === 'A' && n < MIN_NOTE) return {ok: false, msg: '重述還差 ' + (MIN_NOTE - n) + ' 字：先合上書自己寫，才可交 Claude 核對。' + (n ? '' : '如果這是封面或目錄，請在上面「這一頁是」揀「封面／目錄：篩書」，不用重述。')};
+  if (!S.files.length) return {ok: false, msg: mode === 'A' ? '寫好重述後，打開書影低這一頁，才可交 Claude 核對。' : '請先上載 1–3 張書籍相片（書封、目錄、封底或內頁）。'};
+  if (mode === 'A' && n < MIN_NOTE) return {ok: false, msg: '重述還差 ' + (MIN_NOTE - n) + ' 字：先合上書自己寫，才可交 Claude 核對。' + (n ? '' : '如果這是書封、目錄或想做完整拆書分析，請在上面「這一頁是」揀「拆書分析：書封／目錄／內頁」，不用重述。')};
   return {ok: true, msg: ''};
 }
 function renderComposer(){
-  const mode = curMode(), n = plain($('note').value).length, sb = plain($('screenBook').value).length, g = gate(), fl = flipNow();
+  const mode = curMode(), n = plain($('note').value).length, sb = plain($('screenBook').value).length, g = gate(), fl = flipNow(), cap = imgCap();
   $('noteWrap').hidden = mode === 'B';
   $('screenBookWrap').hidden = mode !== 'B';
   $('modeHint').textContent = mode === 'A'
-    ? '先合上書寫重述，再影這一頁。Claude 只做核對：你覆蓋了、遺漏了、講錯了哪些要點。'
-    : (S.web ? '未讀內文時用：不用重述；可影封面／目錄，或直接輸入書名／作者（或書評網址）作純文字篩書。' : '未讀內文時用：不用重述，直接取得核心主張、批評，和這本書值不值得讀。');
+    ? '先合上書寫重述，再影這一頁。只做核對：你覆蓋了、遺漏了、講錯了哪些要點。'
+    : (S.web
+      ? '上載 1–3 張書籍相片（書封、目錄、封底或內頁皆可）或輸入書名／作者，一次輸出「原書視角」「以我角度（五步閱讀管線）」「蘇格拉底式提問（2 條）」。'
+      : '上載 1–3 張書籍相片（書封、目錄、封底或內頁皆可），一次產生「原書視角」「以我角度（五步閱讀管線）」「蘇格拉底式提問（2 條）」提問文字。');
   $('noteCount').textContent = '已寫 ' + n + ' 字（最少 ' + MIN_NOTE + ' 字）';
-  $('pickText').textContent = S.files.length ? '已選 ' + S.files.length + ' 張，按此重選' : (mode === 'A' ? '② 打開書，影這一頁' : '＋ 影封面、目錄或前言');
-  const autoDg = mode === 'B' && !!S.sample && $('autoDg').checked;
-  $('autoDgWrap').hidden = mode !== 'B' || !S.sample;
-  $('askBtn').textContent = mode === 'A' ? '核對我的重述' : autoDg ? '篩書：核心主張＋十種視覺筆記' : '篩書：核心主張';
+  $('pickText').textContent = S.files.length
+    ? (S.files.length < cap ? '已選 ' + S.files.length + '/' + cap + ' 張（按此補拍或加選）' : '已選 ' + S.files.length + '/' + cap + ' 張（已達上限，可點 × 移除）')
+    : (mode === 'A' ? '② 打開書，影這一頁（最多 ' + cap + ' 張）' : '＋ 上載書籍相片（1–' + cap + ' 張：書封／目錄／封底／內頁）');
+  $('askBtn').textContent = mode === 'A' ? '核對我的重述' : '開始拆書分析';
   $('askBtn').disabled = $('copyBtn').disabled = S.busy || !!S.digBusy || !g.ok;
   $('saveOnlyBtn').disabled = S.busy || (!S.files.length && !(mode === 'A' && n) && !(mode === 'B' && S.web && sb));
   msgTo('gateMsg', g.msg);
@@ -736,24 +894,30 @@ function renderPreview(){
   for (const u of S.prevUrls) URL.revokeObjectURL(u);
   S.prevUrls = [];
   const box = $('preview'); box.textContent = '';
-  for (const f of S.files) {
-    const img = el('img'); img.alt = '待上載的相片';
+  S.files.forEach((f, idx) => {
+    const item = el('div', 'thumb-item');
+    const img = el('img'); img.alt = '待上載的相片 ' + (idx + 1);
     try { const u = URL.createObjectURL(f); S.prevUrls.push(u); img.src = u; } catch (e) {}
-    box.append(img);
-  }
+    const rm = el('button', 'thumb-rm', '×'); rm.type = 'button'; rm.setAttribute('aria-label', '移除第 ' + (idx + 1) + ' 張相片');
+    rm.onclick = ev => { ev.preventDefault(); S.files.splice(idx, 1); renderPreview(); renderComposer(); };
+    item.append(img, rm);
+    box.append(item);
+  });
   box.hidden = !S.files.length;
 }
 $('file').onchange = () => {
-  const cap = Math.max(1, Math.min(S.maxImg || 4, 4)), all = [...$('file').files];
-  S.files = all.slice(0, cap);
-  say(all.length > cap ? '一次最多 ' + cap + ' 張，已取前 ' + cap + ' 張。' : '');
+  const cap = imgCap(), all = [...$('file').files];
+  $('file').value = '';
+  if (!all.length) return;
+  const merged = [...S.files, ...all];
+  S.files = merged.slice(0, cap);
+  say(merged.length > cap ? '一次最多 ' + cap + ' 張，已保留前 ' + cap + ' 張（可點縮圖 × 移除後再補拍）。' : '');
   renderPreview(); renderComposer();
 };
 for (const r of document.querySelectorAll('input[name="mode"]')) r.onchange = renderComposer;
 $('note').oninput = () => { store(DRAFT_KEY, $('note').value); renderComposer(); };
 $('screenBook').oninput = renderComposer;
 $('calm').onchange = () => { S.calmTouched = true; };
-$('autoDg').onchange = () => { store(AUTO_DG_KEY, $('autoDg').checked ? '1' : '0'); renderComposer(); };
 $('goal').onchange = () => { S.goalLoaded = true; if (S.db) S.db.doc('practice/goal').set({text: $('goal').value.trim(), updatedAt: Date.now()}).catch(() => {}); };
 $('goal').onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); $('goal').blur(); } };
 $('screenBook').onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); $('screenBook').blur(); } };
@@ -889,7 +1053,7 @@ async function submit(withAnswer){
       const r = await S.sample(buildPrompt(mode, ctx(), note, imgs.length), opts);
       const p = parseAnswer(r.text);
       const finalTitle = p.title || rec.bookTitle;
-      Object.assign(rec, {answer: p.text, truncated: !!r.truncated, engine: r.engine || '', sources: webLinks(r.sources), skipped: (r.skipped || []).slice(0, 6), bookTitle: finalTitle, chapter: p.chapter, bookType: p.type || typeFor(finalTitle), cover: p.cover, wrong: p.wrong});
+      Object.assign(rec, {answer: p.text, truncated: !!r.truncated, engine: r.engine || '', sources: webLinks(r.sources), skipped: (r.skipped || []).slice(0, 6), bookTitle: finalTitle, chapter: p.chapter, bookType: p.type || typeFor(finalTitle), cover: p.cover, wrong: p.wrong, ...(p.author ? {author: p.author} : {}), ...(p.confidence ? {confidence: p.confidence} : {})});
     } catch (e) {
       const kept = e && e.text ? e.text : '';
       $('liveText').textContent = kept; $('live').hidden = !kept;
@@ -902,12 +1066,7 @@ async function submit(withAnswer){
   catch (e) { say(e && e.code === 'quota_exceeded' ? '記錄庫已滿，請先刪除舊記錄。' : '未能儲存記錄，請再試。' + (rec.answer ? '答覆仍在上面，可以先複製。' : '')); setBusy(false); return; }
   const bk = cleanTitle(rec.bookTitle) || NOBOOK, where = '「' + bk + ' › ' + (rec.chapter || NOCHAP) + '」';
   const base = (imgFail ? '已儲存文字，但相片未能保存。' : '已儲存到' + where + '。') + (rec.cover ? '覆蓋 ' + rec.cover.hit + '/' + rec.cover.total + (rec.wrong ? '，講錯 ' + rec.wrong : '') + '。' : '');
-  const askDg = withAnswer && mode === 'B' && $('autoDg').checked;
-  const skipReason = !askDg ? '' : bk === NOBOOK ? '未能判斷書名，暫不自動生成視覺筆記（改分類填上書名後可再生成）。'
-    : isRefusalAnswer(rec.answer) ? '本頁屬缺來源拒答，暫不自動生成視覺筆記。' : '';
-  const wantDg = askDg && !skipReason;
-  afterSave(rec, base + (wantDg ? '正自動生成十種視覺筆記，進度見「全書整理」。' : skipReason));
-  if (wantDg) { S.dgBook = bk; const m = await genAllDigests(bk, rec); say(base + m); }
+  afterSave(rec, base);
 }
 $('composer').addEventListener('submit', ev => { ev.preventDefault(); submit(true); });
 $('saveOnlyBtn').onclick = () => submit(false);
@@ -932,6 +1091,8 @@ $('copyBtn').onclick = async () => {
 // 只保留 http(s) 連結，最多 20 個
 const webLinks = s => (Array.isArray(s) ? s : []).filter(x => x && /^https?:\/\//.test(x.uri || '')).slice(0, 20).map(x => ({title: String(x.title || x.uri).slice(0, 200), uri: x.uri}));
 /* ---------- records: book → chapter → entry ---------- */
+const copyTimers = new WeakMap();
+let lastCopyAnnounce = '';
 async function copyText(text, b, host){
   try { await navigator.clipboard.writeText(text); b.textContent = '已複製'; setTimeout(() => { b.textContent = '複製提問文字'; }, 2000); }
   catch (e) {
@@ -939,6 +1100,29 @@ async function copyText(text, b, host){
     const ta = el('textarea', 'copyfb'); ta.readOnly = true; ta.value = text; ta.setAttribute('aria-label', '提問文字（請手動複製）');
     host.append(el('p', 'lbl', '未能自動複製：請長按下面的文字全選複製。'), ta); ta.focus(); ta.select();
   }
+}
+async function copyMd(text, button, tip, host){
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; }
+  catch (e) {
+    ok = false;
+    if (!host.querySelector('textarea.copyfb-md')) {
+      const ta = el('textarea', 'copyfb copyfb-md'); ta.readOnly = true; ta.value = text; ta.setAttribute('aria-label', 'Markdown 全文（請手動複製）');
+      host.append(el('p', 'lbl', '未能自動複製：請長按下面的文字全選複製。'), ta); ta.focus(); ta.select();
+    }
+  }
+  clearTimeout(copyTimers.get(button));
+  let message = ok ? '已複製 Markdown' : '複製失敗';
+  if (message === lastCopyAnnounce) message += '\u00A0';
+  lastCopyAnnounce = message;
+  tip.textContent = '';
+  tip.dataset.fail = ok ? '0' : '1';
+  tip.dataset.show = '1';
+  requestAnimationFrame(() => { tip.textContent = message; });
+  copyTimers.set(button, setTimeout(() => {
+    tip.dataset.show = '0';
+    tip.textContent = '';
+  }, 2000));
 }
 function pasteForm(e, host){
   const ta = el('textarea'); ta.maxLength = 30000; ta.placeholder = '貼上 Claude 的答覆'; ta.setAttribute('aria-label', 'Claude 的答覆');
@@ -949,6 +1133,8 @@ function pasteForm(e, host){
     const v = ta.value.trim(); if (!v) return; ok.disabled = true;
     const p = parseAnswer(v), title = e.bookTitle || p.title;
     const u = {answer: p.text, truncated: false, prompt: '', bookTitle: title, chapter: e.chapter || p.chapter, bookType: e.bookType || p.type || typeFor(title)};
+    if (p.author) u.author = p.author;
+    if (p.confidence) u.confidence = p.confidence;
     if (p.cover) u.cover = p.cover;
     if (p.wrong != null) u.wrong = p.wrong;
     try { delete S.paste[e.id]; S.open[(cleanTitle(title) || NOBOOK) + '|' + (u.chapter || NOCHAP)] = true; await S.db.doc('entries/' + e.id).update(u); }
@@ -958,8 +1144,8 @@ function pasteForm(e, host){
   host.append(ta, row);
 }
 function entryNode(e){
-  const a = el('article', 'entry'), head = el('div', 'row');
-  if (e.mode) head.append(el('span', 'tag', e.mode === 'B' ? '篩書' : '核對'));
+  const a = el('article', 'entry'), head = el('div', 'row'), an = e.answer ? parseBookAnalysis(e.answer, e) : null;
+  if (e.mode) head.append(el('span', 'tag', e.mode === 'B' ? (an ? '拆書' : '篩書') : '核對'));
   if (e.cover) head.append(el('span', 'tag', '覆蓋 ' + e.cover.hit + '/' + e.cover.total));
   if (e.mode === 'A' && e.wrong != null) head.append(el('span', 'tag' + (e.wrong ? ' warn' : ''), '講錯 ' + e.wrong));
   if (e.calm) head.append(el('span', 'tag dim', e.assigned ? '入定（擲硬幣）' : '入定後'));
@@ -1008,7 +1194,53 @@ function entryNode(e){
   }
   if (e.note) a.append(el('p', 'lbl', '我的重述'), el('p', 'mine', e.note));
   if (e.answer) {
-    a.append(el('p', 'lbl', '答覆'), el('p', 'answer', e.answer));
+    if (an) {
+      const wrap = el('div', 'an-wrap');
+      const meta = el('div', 'an-meta');
+      const dispTitle = an.title || (bookOf(e) !== NOBOOK ? bookOf(e) : '');
+      meta.append(el('strong', null, dispTitle ? '《' + dispTitle + '》' : '書名未能判斷'));
+      if (an.author) meta.append(el('span', 'msg', '｜作者：' + an.author));
+      if (an.confidence) meta.append(el('span', 'tag' + (an.confidence === '低' ? ' warn' : ''), '辨識把握度：' + an.confidence));
+      wrap.append(meta);
+      if (an.warning) {
+        const w = el('div', 'chk');
+        w.append(el('p', null, an.warning));
+        wrap.append(w);
+      }
+      const jump = el('div', 'an-jump'), secMap = {};
+      if (an.blocks.length > 1) {
+        for (const b of an.blocks) {
+          const jb = btn(b.short, 'an-jbtn');
+          jb.onclick = () => {
+            const target = secMap[b.id];
+            if (!target) return;
+            target.open = true;
+            target.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+          };
+          jump.append(jb);
+        }
+        wrap.append(jump);
+      }
+      for (const b of an.blocks) {
+        const d = el('details', 'an-sec an-s' + b.num);
+        d.open = true;
+        const sm = el('summary', null, b.label);
+        d.append(sm, el('p', 'an-body', b.body || '（無內容）'));
+        secMap[b.id] = d;
+        wrap.append(d);
+      }
+      a.append(wrap);
+    } else {
+      a.append(el('p', 'lbl', '答覆'), el('p', 'answer', e.answer));
+    }
+    const cw = el('div', 'copy-wrap');
+    const cpm = btn('一鍵複製全文（Markdown）');
+    const tip = el('span', 'copy-tip');
+    tip.setAttribute('role', 'status');
+    tip.dataset.show = '0';
+    cpm.onclick = () => copyMd(toAnalysisMarkdown(e), cpm, tip, a);
+    cw.append(cpm, tip);
+    a.append(cw);
     if (e.truncated) a.append(el('p', 'msg', '（答覆因長度被截短）'));
     if (e.engine) a.append(el('p', 'msg', '答覆來源：' + e.engine));
     if (e.skipped && e.skipped.length) a.append(el('p', 'msg', '未能使用（已改用下一個）：' + e.skipped.join('；')));
@@ -1095,17 +1327,19 @@ const stripGate = s => String(s || '').replace(/^\s*\[書籍事實與核心概�
 function isRefusalAnswer(ans){
   const t = String(ans || '').trim();
   if (!t) return true;
-  const body = (section(t, '核心主張') || section(t, '核對') || t).replace(/^\s*\[書籍事實與核心概念閘門\][^\n]*/gm, '').trim();
+  const body = (blockBody(t, 1) || section(t, '核心主張') || section(t, '核對') || t).replace(/^\s*\[書籍事實與核心概念閘門\][^\n]*/gm, '').trim();
   if (!body) return true;
-  const hasUnv = /未驗證[—\-–]+缺來源/.test(body), hasVer = /\[(已檢索確認|讀者貼入原文)\]/.test(body);
+  const hasUnv = /未驗證[—\-–]+缺來源/.test(t), hasVer = /\[(已檢索確認|讀者貼入原文)\]/.test(t);
   if (hasUnv && !hasVer) return true;
+  if (/無法確認全書內容/.test(t) && !/概念\s*1\b/.test(body)) return true;
+  if (/辨識把握度\s*[:：]\s*低/.test(t) && !/概念\s*1\b/.test(body)) return true;
   if ((hasUnv || /拒答/.test(body)) && /硬拒答|拒絕作答|無可驗證.{0,8}(?:原書)?主張|僅有封面.{0,25}(?:拒答|無法|補拍)|請補拍(?:目錄|前言|內文)/.test(body) && !/概念\s*1\b/.test(body)) return true;
   return false;
 }
 function trimAnswerForDigest(raw){
   const cleanAns = stripGate(raw), LIMIT = 8000;
   if (cleanAns.length <= LIMIT) return cleanAns;
-  const tailIdx = ['解構', '下一步'].map(t => cleanAns.indexOf('【' + t + '】')).filter(i => i >= 0).sort((a, b) => a - b)[0];
+  const tailIdx = ['區塊 2：以我角度', '區塊 3：蘇格拉底式提問', '以我角度', '解構', '下一步'].map(t => cleanAns.indexOf('【' + t + '】')).filter(i => i >= 0).sort((a, b) => a - b)[0];
   if (tailIdx > 0 && cleanAns.length - tailIdx < 3600) {
     const tail = cleanAns.slice(tailIdx), headBudget = Math.max(2000, LIMIT - tail.length - 20);
     return cleanAns.slice(0, headBudget).trimEnd() + '\n（中段推導節略）\n' + tail;
@@ -1118,7 +1352,7 @@ function bookMaterial(bk, extra){
   list.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   const L = []; let n = 0;
   for (const e of list) {
-    const parts = ['〔' + (e.chapter || NOCHAP) + '｜' + (e.mode === 'B' ? '篩書' : '內文頁') + '〕'];
+    const parts = ['〔' + (e.chapter || NOCHAP) + '｜' + (e.mode === 'B' ? '拆書／篩書' : '內文頁') + '〕'];
     if (e.note) parts.push('我的重述：' + stripGate(e.note));
     if (e.answer) parts.push('答覆：' + trimAnswerForDigest(e.answer));
     const t = parts.join('\n');
@@ -1955,7 +2189,11 @@ function sourceInfo(src){
     const e = S.entries.find(x => x.id === src.id);
     if (!e) return {label: '來源記錄已刪除', bookTitle: '', chapter: ''};
     const b = bookOf(e);
-    return {label: b + ' › ' + (e.chapter || NOCHAP) + ' · ' + fmt(e.createdAt), ref: section(e.answer, '第一性原理'), refLabel: '參考：答覆中的第一性原理（先自己寫，再對照）',
+    const ref1 = section(e.answer, '第一性原理');
+    const ref2 = !ref1 ? blockBody(e.answer, 2) : '';
+    return {label: b + ' › ' + (e.chapter || NOCHAP) + ' · ' + fmt(e.createdAt),
+      ref: ref1 || ref2,
+      refLabel: ref1 ? '參考：答覆中的第一性原理（先自己寫，再對照）' : '參考：答覆中的五步閱讀管線（先自己寫，再對照）',
       bookTitle: b === NOBOOK ? '' : b, chapter: e.chapter || ''};
   }
   const s = S.sessions.find(x => x.id === src.id);
@@ -2567,7 +2805,7 @@ async function start(){
   renderWhere(inClaude);
   const use = n => inClaude ? window.claude.use(n).catch(() => null) : Promise.resolve(null);
   const [db, claudeSample, assets, downloads, api] = await Promise.all([use('db'), use('sample'), use('assets'), use('downloads'), inClaude ? null : detectApi()]);
-  const sample = claudeSample || (api ? remoteSample(Math.max(1, Math.min(api.maxImages || 4, 4))) : null);
+  const sample = claudeSample || (api ? remoteSample(Math.max(1, Math.min(api.maxImages || 3, 3))) : null);
   if (api) {
     S.model = api.model || 'gemini-4-hydrogen';
     S.modelName = api.modelName || 'Gemini 4 Hydrogen';
@@ -2634,8 +2872,6 @@ if (window.ResizeObserver) new ResizeObserver(() => document.documentElement.sty
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { renderCards(); renderComposer(); renderFlip(); } });
 if (!load('reading-log:migrated')) { const old = load('draft-note'); if (old && !load(DRAFT_KEY)) store(DRAFT_KEY, old); store('reading-log:migrated', '1'); }
 $('note').value = load(DRAFT_KEY);
-const savedAutoDg = load(AUTO_DG_KEY);
-if (savedAutoDg === '0' || savedAutoDg === '1') $('autoDg').checked = savedAutoDg === '1';
 route(); renderAll(); start();
 })();
 </script>

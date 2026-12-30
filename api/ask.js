@@ -14,7 +14,7 @@ ALLOWED_MODEL_IDS.forEach(assertAllowedModel);
 
 export const maxDuration = GEMINI_MODEL.maxDuration;
 
-const MAX_IMAGES = 4;
+const MAX_IMAGES = GEMINI_MODEL.maxImages;
 const MAX_PROMPT = 60000;
 const MAX_EVIDENCE = 3500;
 const MIN_USER_SOURCE_CHARS = 200;
@@ -30,6 +30,7 @@ const TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const BLOCKED = new Set(['SAFETY', 'RECITATION', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII']);
 const LOCATION_BLOCK_RE = /user location is not supported|location is not supported|not available in your (?:country|region)|country, region, or territory not supported/i;
 const USER_SOURCE_NOTE = '（系統檢索註：本次已有書頁圖片或足夠長度的貼入原文（檢索層級：user_text），已跳過外部網頁搜尋。所有書本事實僅限依據附圖或貼入原文並標註 [讀者貼入原文]；凡附圖與貼入原文未展示的章節、論點、數據或批評，一律標註 [未驗證—缺來源] 並硬拒答，嚴禁憑模型記憶腦補。）\n\n';
+const MODE_B_IMAGE_NOTE = '（系統檢索註：本次為模式 B 附圖拆書分析（檢索層級：user_text），已跳過外部網頁搜尋並直接進入視覺辨識與推理。請先辨識附圖中的書名、作者、目錄、封底或內文，附圖明確可見文字標 [讀者貼入原文]。若可清楚辨識該書且你對全書實際內容具備高／中把握度（或附圖已提供目錄／封底／正文），請完整輸出區塊 1 至區塊 3；若圖片模糊無法辨識，或該書屬冷門／新書導致對全書實際內容把握度為「低」，必須將辨識把握度標為「低」、明確提示「無法確認全書內容，建議補拍目錄頁、封底簡介或貼上段落再分析」並標 [未驗證—缺來源]，嚴禁憑書名腦補「書中重點」與「6 個核心概念」。）\n\n';
 
 const json = (status, body, extraHeaders = {}) => new Response(JSON.stringify(body), {
   status, headers: {'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...extraHeaders}
@@ -141,9 +142,10 @@ export async function POST(request) {
   }
 
   // ---------- Stage 2：Google 官方 Gemini 4 Hydrogen（立即建立串流，零緩衝轉發）----------
+  const isModeBRequest = reqMode === 'B' || /這是書籍拆解分析|這是封面、目錄或前言，用途是篩書。/.test(prompt);
   const stage2Prompt = light ? prompt
     : s1.evidenceBlock ? s1.evidenceBlock + '\n\n' + prompt
-    : (search && s1.tier === 'user_text') ? USER_SOURCE_NOTE + prompt
+    : (search && s1.tier === 'user_text') ? (isModeBRequest && images.length ? MODE_B_IMAGE_NOTE : USER_SOURCE_NOTE) + prompt
     : prompt;
 
   const errPayload = (e, fallbackModel) => {
@@ -332,7 +334,7 @@ function parsePromptContext(prompt, explicitQuery, reqMode) {
   const isDigest = /^你是閱讀整理者。/.test(p);
   const isRecs = /^你是選書顧問。/.test(p);
   const isCollab = /^你是閱讀協作者/.test(p);
-  const isScreenCollab = /這是封面、目錄或前言，用途是篩書。/.test(p);
+  const isScreenCollab = /這是封面、目錄或前言，用途是篩書。|這是書籍拆解分析/.test(p);
   const isInnerCollab = /這是內文頁。用戶已合上書，先自己寫了重述/.test(p);
   const isScreenMode = reqMode === 'B' || (reqMode !== 'A' && isScreenCollab);
   const isInnerMode = reqMode === 'A' || (reqMode !== 'B' && isInnerCollab);
@@ -353,7 +355,7 @@ function parsePromptContext(prompt, explicitQuery, reqMode) {
   } else if (isCollab) {
     const gm = /^用戶當前要解決的問題：(.+)$/m.exec(p);
     const tm = /^上一張圖的書名：([^；\n]+)/m.exec(p);
-    const sm = /^用戶指明的篩書書名／線索：(.+)$/m.exec(p);
+    const sm = /^用戶指明的(?:篩書|拆書)?書名／線索：(.+)$/m.exec(p);
     const nm = /這是內文頁。用戶已合上書，先自己寫了重述：\n「([\s\S]*?)」\n+(?:這本書的核心概念|開頭五行固定格式)/.exec(p);
     const goal = gm && gm[1].trim() !== '未提供' ? gm[1].trim() : '';
     const prevTitle = tm && !/^(沒有|未提供|未能判斷)$/.test(tm[1].trim()) ? tm[1].trim() : '';
@@ -738,11 +740,13 @@ function dedupeSources(sources) {
   return [...map.values()];
 }
 
-function buildEvidencePack(rawItems, l0Only) {
+function buildEvidencePack(rawItems, l0Only, isScreenMode = false) {
   const items = dedupeItems(rawItems).slice(0, 6);
   if (!items.length) return '';
   const intro = l0Only
-    ? '（系統檢索證據包 — 僅命中 L0 公共書目底盤，缺章節與深層論點：以下書目屬 [已檢索確認]。強制規則：你只能輸出下方已確認的基本書目事實及附圖／貼入原文明確可見的 [讀者貼入原文] 內容；凡涉及未查證且附圖未展示的全書核心論點、章節內容、核心概念或批評，必須一律標註 [未驗證—缺來源] 並硬拒答，嚴禁憑模型記憶補完，並在下一步提示用戶補拍目錄／前言或貼上任一篇書評網址。節內嚴禁使用粗方括號符號：\n'
+    ? (isScreenMode
+      ? '（系統檢索證據包 — 僅命中 L0 公共書目底盤，缺章節與深層論點：以下書目屬 [已檢索確認]。請以區塊 0 的「辨識把握度」把關：若對該書實際內容把握度為「高／中」，可結合附圖可見的 [讀者貼入原文] 完整輸出區塊 1 至區塊 3，但不捏造未驗證之具體章節／數據（缺處標 [未驗證—缺來源]）；若圖片模糊或該書冷門／新書導致把握度為「低」，必須明確提示「無法確認全書內容，建議補拍目錄頁、封底簡介或貼上段落再分析」並標 [未驗證—缺來源]，嚴禁憑書名腦補「書中重點」與「6 個核心概念」。節內嚴禁使用粗方括號符號：\n'
+      : '（系統檢索證據包 — 僅命中 L0 公共書目底盤，缺章節與深層論點：以下書目屬 [已檢索確認]。強制規則：你只能輸出下方已確認的基本書目事實及附圖／貼入原文明確可見的 [讀者貼入原文] 內容；凡涉及未查證且附圖未展示的全書核心論點、章節內容、核心概念或批評，必須一律標註 [未驗證—缺來源] 並硬拒答，嚴禁憑模型記憶補完，並在下一步提示用戶補拍目錄／前言或貼上任一篇書評網址。節內嚴禁使用粗方括號符號：\n')
     : '（系統檢索證據包 — Stage 1 獨立檢索完成，以下編號資料均屬 [已檢索確認]；你處於純推理階段，嚴禁腦補證據包與讀者原文以外的書本事實，缺來源處一律標 [未驗證—缺來源]，節內嚴禁使用粗方括號符號：\n';
   const outro = '\n）';
   const budget = MAX_EVIDENCE - intro.length - outro.length;
@@ -774,25 +778,19 @@ function buildShortCircuitText(titleHint, isRecs) {
     return '[未驗證—缺來源] 目前獨立檢索（公共書目與網頁檢索）均未取得可驗證的近期出版新書來源，依確定性事實閘門硬拒答、不呼叫模型腦補書訊。請稍後按「更新推介」再試，或在「當前要解決的問題」填入更具體的主題關鍵字。';
   }
   return [
-    `書名：${titleHint || '未能判斷'}`,
-    '章節：未能判斷',
+    `書名：${titleHint || '未能判斷'}｜作者：未能判斷｜辨識把握度：低`,
     '類型：未能判斷',
+    '無法確認全書內容，建議補拍目錄頁、封底簡介或貼上段落再分析',
     '',
-    '【核心主張】',
-    '[書籍事實與核心概念閘門]：無可用讀者原文或圖片，且 Stage 1 獨立檢索（直讀網址、L0 公共書目、L1 網頁檢索）全數無有效命中。',
-    '[未驗證—缺來源] 因缺乏任何可查證來源，後端已執行零來源確定性短路硬拒答，絕不憑模型記憶編造原書主張或核心概念。',
+    '【區塊 1：原書視角】',
+    '[未驗證—缺來源] 無可用讀者原文或圖片，且 Stage 1 獨立檢索（直讀網址、L0 公共書目、L1 網頁檢索）全數無有效命中。後端已執行零來源確定性短路硬拒答，絕不憑書名腦補「書中重點」與「6 個核心概念」。',
     '',
-    '【背景與批評】',
-    '[未驗證—缺來源] 缺乏可驗證書目與書評來源，硬拒答。',
+    '【區塊 2：以我角度】',
+    '[未驗證—缺來源] 缺乏可驗證的原書內容與來源，暫不推演五步閱讀管線。請先補拍目錄頁、封底簡介或內文段落（最多 3 張），或貼上書評網址（http:// 或 https://）後再分析。',
     '',
-    '【第一性原理】',
-    '[未驗證—缺來源] 無通過事實閘門之 [原書主張] 可供推導，硬拒答。',
-    '',
-    '【解構】',
-    '[未驗證—缺來源] 無可驗證主張可供拆解，硬拒答。',
-    '',
-    '【下一步】',
-    '行動：請補拍該書封面、目錄、前言或內文頁相片，或直接貼上原文摘錄／書評網址（http:// 或 https://）後再試。'
+    '【區塊 3：蘇格拉底式提問】',
+    '1. 在尚未拿到這本書的目錄或核心段落之前，你原本預期它能解決哪一個具體問題？如果找不到證據，你要改用什麼標準決定是否繼續花時間讀它？',
+    '2. 若只允許補拍最關鍵的一頁（目錄、封底或一頁正文）來判斷此書是否值得投資數小時，你會選哪一頁？理由是什麼？'
   ].join('\n');
 }
 
@@ -881,7 +879,7 @@ async function runStage1({prompt, images, search, light, signal, explicitQuery, 
     tier,
     shortCircuit: false,
     l0Only,
-    evidenceBlock: buildEvidencePack(all, l0Only),
+    evidenceBlock: buildEvidencePack(all, l0Only, ctx.isScreenMode),
     sources: dedupeSources(all)
   };
 }
