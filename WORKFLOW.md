@@ -9,36 +9,34 @@
 | | Claude 版 | Vercel 網頁版 | GitHub 版 |
 |---|---|---|---|
 | 打開 | Claude app → Artifacts →「睇書記錄」 | 你的 Vercel 網址 | https://asdc3es513thy.github.io/Reading/ |
-| 答覆 | Claude 自動答覆 | OpenRouter NVIDIA 免費模型（不自動偷換模型，要通行碼） | 複製提問 → 自己去 AI 對話 → 貼上答覆 |
+| 答覆 | Claude 自動答覆 | Google 官方 `gemini-4-hydrogen`（單一引擎，不自動切換模型，要通行碼） | 複製提問 → 自己去 AI 對話 → 貼上答覆 |
 | 新書推介 | 沒有 | 有（每星期自動） | 沒有 |
 | 記錄存放 | Claude 帳戶，換裝置仍在 | 只在該裝置的瀏覽器 | 只在該裝置的瀏覽器 |
 
 - 三個版本的記錄**互不相通**，只能用「匯出／匯入備份」搬（見第八節）。
 - 頁底的版本號三邊相同，即代表程式已同步。
-- 答覆引擎：Claude 版最深入。Vercel 網頁版改用 **OpenRouter NVIDIA 免費模型**（集中設定於 `api/models.js`，嚴禁靜默切換模型，不用中國 AI、不用 `nvidia/nemotron-3-ultra-550b-a55b:free`、不用無 `:free` 後綴的付費模型、不再呼叫 Gemini／Mistral）：
-  - 主力：`nvidia/nemotron-3.5-super-vl:free`（文字＋圖片＋影片；篩書、核對、新書推介與附圖提問；預設開啟推理 `reasoning.max_tokens: 4096`、`max_tokens: 20480`）。
-  - 純文字批次／手動備援：`nvidia/nemotron-3.5-lightning:free`（純文字；負責「全書整理」十種視覺筆記，關閉推理 `reasoning.enabled: false`、`max_tokens: 16384`，以純文字容錯解析避免免費版缺 Structured Outputs；亦在純文字請求失敗時供用戶按按鈕手動改試）。
-- 「全書整理」十種版式在網頁版拆成循序 3 批（`4 + 4 + 2`），批間冷卻間隔 4 秒，避免觸發免費層每分鐘請求上限（RPM）。每條答覆下方會顯示 OpenRouter 實際回傳的 `model` 名稱。篩書、核對與新書推介均由後端 Stage 1 獨立檢索提供證據包，答覆下可展開「網上來源」。`vercel.json` 明確鎖定美國執行區域 `iad1` 及 `maxDuration: 180` 秒。
+- 答覆引擎：Claude 版最深入。Vercel 網頁版使用 **Google 官方 Gemini API `gemini-4-hydrogen` 單一引擎**（集中設定於 `api/models.js`，預設思考檔位 `LOW`、`maxOutputTokens: 65536`；停用 OpenRouter／NVIDIA／Mistral／Gemma、不用中國 AI、嚴禁靜默切換模型）。
+- 「篩書後自動生成十種視覺筆記」**預設不勾選**（減少日常等待與免費額度消耗）。手動勾選時會先完成篩書並顯示結果，再循序 3 批（`4 + 4 + 2`）且每批間隔 **15 秒**執行。每條答覆下方與錯誤詳情會顯示實際模型名稱與套用思考檔位（如 `gemini-4-hydrogen (low)`）。`vercel.json` 明確鎖定美國執行區域 `iad1` 及 `maxDuration: 200` 秒（後端 180 秒、前端 185 秒）。
 
 ---
 
 ## 二、第一次設定（只做一次，Vercel 版用）
 
 1. **取得金鑰**（金鑰不要貼在任何對話，也不要放上 GitHub；外洩了就即刻刪除、重開）：
-   - OpenRouter API 金鑰：openrouter.ai/settings/keys → Create API Key。
+   - Google Gemini API 金鑰：aistudio.google.com/apikey → Create API key。
 2. **Vercel 加環境變數**：專案 → Settings → Environment Variables（手機版在「☰」選單內），類型揀 Secret：
-   - `OPENROUTER_API_KEY`：OpenRouter 金鑰
+   - `GEMINI_API_KEY`：Google Gemini API 金鑰
    - `APP_PASSCODE`：自訂通行碼（大細楷有分，記住它）
    - 環境揀 **Production** → Save
 3. **重新部署**：Deployments → 最新一個 → ⋯ → Redeploy，等到 Ready。
-4. **檢查**：打開 `你的網址/api/ask`，見到 `"configured":true`、`"model":"nvidia/nemotron-3.5-super-vl:free"`、`"fastModel":"nvidia/nemotron-3.5-lightning:free"` 及 `"maxDuration":180` 即成功。
+4. **檢查**：打開 `你的網址/api/ask`，見到 `"configured":true`、`"model":"gemini-4-hydrogen"`、`"thinkingLevel":"low"`、`"region":"iad1"` 及 `"maxDuration":200` 即成功。
 5. **在頁面輸入通行碼**：主頁「通行碼」欄輸入一次，之後會記住。
 
 可選變數（改完要 Redeploy）：
 
 | 變數 | 作用 | 預設 |
 |---|---|---|
-| `OPENROUTER_REASONING_TOKENS` | 覆寫推理 token 預算（`0`／`off` 關閉，或整數 256–16384） | 主力 `4096`／視覺筆記關閉 |
+| `GEMINI_THINKING` | 覆寫思考檔位（僅接受 `low`／`medium`／`high`／`xhigh`） | `low` |
 
 ---
 
@@ -50,7 +48,7 @@
    - 基礎書（補概念）還是論點書（測試模型）？論點書問：「如果作者錯了，我會有興趣查證嗎？」
    - 證據是研究數據、個人經驗，還是只有成功案例？只有成功案例的降一級。
    - 同一主題先選一本。
-3. **篩書**：影封面、目錄或前言（網頁版亦可免附相片直接輸入書名／作者或書評網址作純文字篩書）→ 「這一頁是」揀 **封面／目錄：篩書** → 按「篩書：核心主張＋十種視覺筆記」。不用寫重述。預設會接住循序 3 批（`4 + 4 + 2`，批間冷卻 4 秒）自動生成「全書整理」十種版式（剔走「篩書後自動生成十種視覺筆記」就只篩書）；未齊的可在「全書整理」按「補齊餘下」。
+3. **篩書**：影封面、目錄或前言（網頁版亦可免附相片直接輸入書名／作者或書評網址作純文字篩書）→ 「這一頁是」揀 **封面／目錄：篩書** → 按「篩書：核心主張」。不用寫重述。若想連同十種視覺筆記一併生成，可手動勾選「篩書後自動生成十種視覺筆記」（會先顯示篩書結果，再循序 3 批 `4 + 4 + 2`、批間冷卻 15 秒執行）；未齊的可在「全書整理」按「補齊餘下」。
 4. 答覆的【核心主張】【背景與批評】幫你決定讀不讀。【核心主張】另列「核心概念」（最多 5 個，不湊數），每個附操作定義、支撐哪個主張、三步深入步驟；之後同一本書的內文頁核對會自動帶入，指出該頁對應哪個概念。讀兩章仍產不出任何可測試的點，就停。
 
 ---
@@ -125,14 +123,13 @@
 | Vercel 版只見「複製提問文字並儲存」 | `/api/ask` 顯示 `"configured":false` | 檢查兩個環境變數，然後 Redeploy |
 | 「請先在上面輸入通行碼」（`no_pass`） | 通行碼欄空白 | 輸入通行碼 |
 | 「通行碼不正確」（`bad_pass`） | 與 `APP_PASSCODE` 不符 | 清空重打；忘記了就在 Vercel 改新值再 Redeploy |
-| 「網站的 AI 金鑰未設定好或已失效」（`not_configured`／`server_key`） | 金鑰缺漏、錯誤、被刪除或權限不足 | 重開 `OPENROUTER_API_KEY`，更新 Vercel 變數，Redeploy |
-| 「OpenRouter 帳戶已達免費模型每日上限…」（`daily_limit`） | OpenRouter 帳戶今日免費額度已用完 | 明日再試，或在 OpenRouter 帳戶儲值以放寬每日免費額度；不會偷換模型 |
-| 「NVIDIA 免費節點目前忙碌或暫時限流…」（`provider_busy`／`rate_limited`） | NVIDIA 上游節點 429/503 擁塞 | 稍後再試；若無附圖可按「改用 `nvidia/nemotron-3.5-lightning:free` 重試」 |
-| 「模型推理過程用盡了輸出上限而未產出正文…」（`reasoning_exhausted`） | 推理 token 吃光輸出額度 | 再試一次；純文字任務可按按鈕改用輕量備援重試 |
-| 「OpenRouter／NVIDIA 後端處理逾時…」（`server_timeout`） | 單次請求超過後端 160 秒／Vercel 180 秒上限 | 稍後再試或改用輕量備援重試（純文字）；訊息會列出類型、模型、HTTP 與耗時 |
+| 「網站的 Gemini API 金鑰未設定好或已失效」（`not_configured`／`server_key`） | 金鑰缺漏、錯誤、被刪除或權限不足 | 重開 `GEMINI_API_KEY`，更新 Vercel 變數，Redeploy |
+| 「目前觸發 Gemini 免費每分鐘／每日上限…」（`rate_limited`） | 達到 Google Gemini 免費層 RPM／RPD 上限（不會重試浪費額度） | 稍後再試；若是每日上限請隔日再試；不會自動切換其他模型 |
+| 「目前伺服器區域無法存取 Gemini API…」（`region_blocked`） | Vercel 函數執行區域被誤設為不支援地區（如 `hkg1`） | 確認 `vercel.json` 鎖定美國 `iad1` 並 Redeploy |
+| 「Gemini 4 Hydrogen 後端處理逾時…」（`server_timeout`） | 單次請求超過後端 180 秒／Vercel 200 秒上限 | 稍後再試；訊息會列出類型、模型與思考檔位（如 `gemini-4-hydrogen (low)`）、HTTP 與耗時 |
 | 「瀏覽器等待伺服器回應逾時…」（`client_timeout`） | 前端等待超過 185 秒（可能是網路不穩） | 檢查網路後再試，或先按「只儲存」 |
-| 「請求的模型不在允許的 NVIDIA 免費模型清單內」（`model_not_allowed`） | 嘗試呼叫中國 AI、付費模型或已排除模型 | 僅允許 `nvidia/nemotron-3.5-super-vl:free` 與 `nvidia/nemotron-3.5-lightning:free` |
-| 「拒絕處理這個內容」（`refused`） | 安全過濾 | 換相片或修改文字 |
+| 「請求的模型不在允許清單內」（`model_not_allowed`） | 嘗試呼叫中國 AI、OpenRouter／NVIDIA／Mistral 或非 `gemini-4-hydrogen` 模型 | 僅允許 `gemini-4-hydrogen` |
+| 「Gemini 拒絕處理這個內容」（`refused`） | 安全過濾 | 換相片或修改文字 |
 | 答覆在中途停止 | 單次輸出達到上限 | 再試一次 |
 | 「相片無法讀取」（`image_rejected`） | 格式問題 | 換 JPEG 或 PNG |
 | 「連線中斷」 | 網絡或伺服器問題 | 再試一次 |

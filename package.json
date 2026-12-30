@@ -2,5 +2,7 @@
   "name": "reading-log",
   "private": true,
   "type": "module",
-  "dependencies": {}
+  "dependencies": {
+    "@google/genai": "^3.12.0"
+  }
 }

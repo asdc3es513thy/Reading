@@ -135,12 +135,11 @@ DG_BODY = '題：測試\n節：甲｜說明\n點：一\n連：甲 → 乙｜導�
 
 
 def web_mode(b, url, img):
-    """Vercel 網頁版：/api/ask 存在時，使用 OpenRouter NVIDIA 免費模型（super-vl 主力＋lightning 純文字批次／手動備援）。"""
+    """Vercel 網頁版：/api/ask 存在時，使用 Google 官方 Gemini 4 Hydrogen 單一引擎。"""
     import time
-    SUPER = 'nvidia/nemotron-3.5-super-vl:free'
-    SUPER_VER = 'nvidia/nemotron-3.5-super-vl-20261015'
-    FAST = 'nvidia/nemotron-3.5-lightning:free'
-    FAST_VER = 'nvidia/nemotron-3.5-lightning-20260807'
+    MODEL = 'gemini-4-hydrogen'
+    MODEL_VER = 'gemini-4-hydrogen-20261112'
+    MODEL_TAG = MODEL_VER + ' (low)'
     calls = []
     dg_events = []
 
@@ -149,49 +148,38 @@ def web_mode(b, url, img):
         if r.method == 'GET':
             return route.fulfill(status=200, content_type='application/json', body=json.dumps({
                 'app': '睇書記錄', 'configured': True, 'maxImages': 4,
-                'providers': ['openrouter'],
-                'model': SUPER, 'modelName': 'NVIDIA: Nemotron 3.5 Super VL (free)',
-                'fastModel': FAST, 'fastModelName': 'NVIDIA: Nemotron 3.5 Lightning (free)',
-                'region': 'iad1', 'maxDuration': 180, 'serverTimeoutMs': 160000, 'fetchTimeoutMs': 185000,
+                'providers': ['gemini'],
+                'model': MODEL, 'modelName': 'Gemini 4 Hydrogen',
+                'thinkingLevel': 'low', 'digestThinkingLevel': 'low',
+                'region': 'iad1', 'maxDuration': 200, 'serverTimeoutMs': 180000, 'fetchTimeoutMs': 185000,
                 'digestBatchSize': 4, 'digestGapMs': 80
             }))
         body = json.loads(r.post_data)
         calls.append(body)
         if body.get('pass') != 'secret':
             return route.fulfill(status=401, content_type='application/json', body='{"error":"bad_pass"}')
-        if STATE.get('err') == 'daily_limit':
+        if STATE.get('err') == 'rate_limited':
             return route.fulfill(status=200, content_type='application/x-ndjson', body=json.dumps({
-                'error': 'daily_limit', 'detail': SUPER + ' 429 free-models-per-day',
-                'model': SUPER, 'status': 429, 'elapsedMs': 320
+                'error': 'rate_limited', 'detail': MODEL + ' 429 [每分鐘上限] Quota exceeded PerMinute',
+                'model': MODEL, 'thinkingLevel': 'low', 'status': 429, 'elapsedMs': 320
             }, ensure_ascii=False) + '\n')
-        if STATE.get('err') == 'busy_503':
+        if STATE.get('err') == 'region_blocked':
             return route.fulfill(status=200, content_type='application/x-ndjson', body=json.dumps({
-                'error': 'provider_busy', 'detail': SUPER + ' 503 [NVIDIA] No available provider',
-                'model': SUPER, 'status': 503, 'elapsedMs': 410
-            }, ensure_ascii=False) + '\n')
-        if STATE.get('err') == 'busy_429_once' and body.get('model') != FAST:
-            return route.fulfill(status=200, content_type='application/x-ndjson', body=json.dumps({
-                'error': 'provider_busy', 'detail': SUPER + ' 429 [NVIDIA] upstream busy',
-                'model': SUPER, 'status': 429, 'elapsedMs': 510
+                'error': 'region_blocked', 'detail': MODEL + ' 400 User location is not supported',
+                'model': MODEL, 'thinkingLevel': 'low', 'status': 400, 'elapsedMs': 280
             }, ensure_ascii=False) + '\n')
         if STATE.get('err') == 'server_timeout':
             return route.fulfill(status=200, content_type='application/x-ndjson', body=json.dumps({
-                'error': 'server_timeout', 'detail': '後端等待 OpenRouter 回應逾時（超過 160 秒）',
-                'model': SUPER, 'status': 504, 'elapsedMs': 160100
-            }, ensure_ascii=False) + '\n')
-        if STATE.get('err') == 'reasoning_exhausted':
-            return route.fulfill(status=200, content_type='application/x-ndjson', body=json.dumps({
-                'error': 'reasoning_exhausted', 'detail': SUPER + ' 推理耗盡輸出上限（length），未產出正文',
-                'model': SUPER, 'status': 200, 'elapsedMs': 48200
+                'error': 'server_timeout', 'detail': '後端等待 Gemini 回應逾時（超過 180 秒）',
+                'model': MODEL, 'thinkingLevel': 'low', 'status': 504, 'elapsedMs': 180100
             }, ensure_ascii=False) + '\n')
         if STATE.get('err') == 'raw_504':
             return route.fulfill(status=504, content_type='text/plain', body='FUNCTION_INVOCATION_TIMEOUT')
         if 'EMPTY' in body.get('prompt', '') or STATE.get('empty'):
-            return route.fulfill(status=200, content_type='application/x-ndjson', body=json.dumps({'status': 'thinking', 'model': SUPER}) + '\n' + json.dumps({'done': True, 'truncated': False, 'provider': 'openrouter', 'model': SUPER_VER}) + '\n')
+            return route.fulfill(status=200, content_type='application/x-ndjson', body=json.dumps({'status': 'thinking', 'model': MODEL, 'thinkingLevel': 'low'}) + '\n' + json.dumps({'done': True, 'truncated': False, 'provider': 'gemini', 'model': MODEL_VER, 'thinkingLevel': 'low'}) + '\n')
         if '你是選書顧問' in body.get('prompt', ''):
-            used_ver = FAST_VER if body.get('model') == FAST else SUPER_VER
-            done = {'done': True, 'truncated': False, 'provider': 'openrouter', 'model': used_ver, 'sources': [{'title': '出版社新書頁', 'uri': 'https://example.com/new-book'}, {'title': '壞連結', 'uri': 'javascript:alert(1)'}]}
-            lines = [json.dumps({'status': 'thinking', 'model': body.get('model') or SUPER}), json.dumps({'t': RECS}, ensure_ascii=False), json.dumps(done, ensure_ascii=False)]
+            done = {'done': True, 'truncated': False, 'provider': 'gemini', 'model': MODEL_VER, 'thinkingLevel': 'low', 'sources': [{'title': '出版社新書頁', 'uri': 'https://example.com/new-book'}, {'title': '壞連結', 'uri': 'javascript:alert(1)'}]}
+            lines = [json.dumps({'status': 'thinking', 'model': MODEL, 'thinkingLevel': 'low'}), json.dumps({'t': RECS}, ensure_ascii=False), json.dumps(done, ensure_ascii=False)]
             return route.fulfill(status=200, content_type='application/x-ndjson', body='\n'.join(lines) + '\n')
         kinds = re.findall(r'^===版式：/([a-z]+)===', body.get('prompt', ''), re.M)
         if kinds:
@@ -199,22 +187,20 @@ def web_mode(b, url, img):
             dg_events.append((time.monotonic(), list(kinds)))
             if STATE['dg'] == 1:
                 kinds = [k for k in dg_events[-1][1] if k != 'themes']   # 第 1 批故意漏 1 種，測試循序補齊
-            # 包上 <think> 與 markdown code fence，驗證純文字容錯解析
             text = '<think>內部思考</think>\n```\n' + ''.join('===版式：/' + k + '===\n' + DG_BODY + '\n' for k in kinds) + '```\n'
-            done = {'done': True, 'truncated': False, 'provider': 'openrouter', 'model': FAST_VER}
-            lines = [json.dumps({'status': 'thinking', 'model': FAST}), json.dumps({'t': text}, ensure_ascii=False), json.dumps(done, ensure_ascii=False)]
+            done = {'done': True, 'truncated': False, 'provider': 'gemini', 'model': MODEL_VER, 'thinkingLevel': 'low'}
+            lines = [json.dumps({'status': 'thinking', 'model': MODEL, 'thinkingLevel': 'low'}), json.dumps({'t': text}, ensure_ascii=False), json.dumps(done, ensure_ascii=False)]
             return route.fulfill(status=200, content_type='application/x-ndjson', body='\n'.join(lines) + '\n')
         if body.get('query') == '純文字測試書':
-            used_ver = FAST_VER if body.get('model') == FAST else SUPER_VER
             text_ans = '書名：《純文字測試書》\n章節：封面\n類型：論點書\n\n【核心主張】\n主張一。\n【背景與批評】批評。\n【第一性原理】推理。\n【解構】假設。\n【下一步】行動。'
-            done = {'done': True, 'truncated': False, 'provider': 'openrouter', 'model': used_ver, 'retrieval': 'L0+L1(ddg+jina)', 'skipped': [], 'sources': [{'title': '書評乙', 'uri': 'https://example.com/review-b'}]}
-            lines = [json.dumps({'status': 'thinking', 'model': body.get('model') or SUPER}), json.dumps({'t': text_ans}, ensure_ascii=False), json.dumps(done, ensure_ascii=False)]
+            done = {'done': True, 'truncated': False, 'provider': 'gemini', 'model': MODEL_VER, 'thinkingLevel': 'low', 'retrieval': 'L0+L1(ddg+jina)', 'skipped': [], 'sources': [{'title': '書評乙', 'uri': 'https://example.com/review-b'}]}
+            lines = [json.dumps({'status': 'thinking', 'model': MODEL, 'thinkingLevel': 'low'}), json.dumps({'t': text_ans}, ensure_ascii=False), json.dumps(done, ensure_ascii=False)]
             return route.fulfill(status=200, content_type='application/x-ndjson', body='\n'.join(lines) + '\n')
         lines = [
-            json.dumps({'status': 'thinking', 'model': SUPER}),
+            json.dumps({'status': 'thinking', 'model': MODEL, 'thinkingLevel': 'low'}),
             json.dumps({'t': ANSWER[:30]}, ensure_ascii=False),
             json.dumps({'t': ANSWER[30:]}, ensure_ascii=False),
-            json.dumps({'done': True, 'truncated': False, 'provider': 'openrouter', 'model': SUPER_VER, 'retrieval': 'user_text', 'skipped': [], 'sources': [{'title': '書評甲', 'uri': 'https://example.com/review'}, {'title': '壞', 'uri': 'javascript:x'}]}, ensure_ascii=False)
+            json.dumps({'done': True, 'truncated': False, 'provider': 'gemini', 'model': MODEL_VER, 'thinkingLevel': 'low', 'retrieval': 'user_text', 'skipped': [], 'sources': [{'title': '書評甲', 'uri': 'https://example.com/review'}, {'title': '壞', 'uri': 'javascript:x'}]}, ensure_ascii=False)
         ]
         return route.fulfill(status=200, content_type='application/x-ndjson', body='\n'.join(lines) + '\n')
 
@@ -227,10 +213,18 @@ def web_mode(b, url, img):
     page.wait_for_function("document.getElementById('whereAmI').textContent.includes('網頁版')")
     check(page.is_visible('#recsCard') and not any('你是選書顧問' in c['prompt'] for c in calls), '網頁版顯示新書推介；未有通行碼不會自動搜尋')
     where = page.inner_text('#whereAmI')
-    check('OpenRouter NVIDIA' in where and 'Super VL' in where and 'Lightning' in where and '不自動偷換模型' in where, '頁底顯示 OpenRouter NVIDIA 雙免費模型分工與不偷換承諾')
+    check('Gemini 4 Hydrogen' in where and '思考檔位 low' in where and '不自動切換其他模型' in where, '頁底顯示單一引擎 Gemini 4 Hydrogen、思考檔位 low 與不自動切換承諾')
     check(page.is_visible('#askBtn') and page.is_hidden('#copyBtn') and page.is_visible('#pass'), '網頁版：顯示「核對我的重述」和通行碼欄')
+    check(page.query_selector('#retryWrap') is None and page.query_selector('#recsRetryWrap') is None, '移除舊版 OpenRouter／NVIDIA 備援重試鈕')
 
-    page.set_input_files('#file', img)
+    # 驗證大尺寸手機原圖（2400x1800 PNG）經 shrink() 壓縮至 <=1600px JPEG
+    page.evaluate("""async () => {
+      const c = document.createElement('canvas'); c.width = 2400; c.height = 1800;
+      const g = c.getContext('2d'); g.fillStyle = '#336699'; g.fillRect(0, 0, 2400, 1800);
+      const blob = await new Promise(r => c.toBlob(r, 'image/png'));
+      const dt = new DataTransfer(); dt.items.add(new File([blob], 'big.png', {type: 'image/png'}));
+      const inp = document.getElementById('file'); inp.files = dt.files; inp.dispatchEvent(new Event('change'));
+    }""")
     page.fill('#note', NOTE)
     page.click('#askBtn')
     page.wait_for_function("document.getElementById('say').textContent.includes('通行碼')")
@@ -242,35 +236,29 @@ def web_mode(b, url, img):
     check(page.evaluate("document.querySelectorAll('#records article').length") == 0, '通行碼錯誤時沒有儲存')
 
     page.fill('#pass', 'secret')
-    STATE['err'] = 'daily_limit'
+    STATE['err'] = 'rate_limited'
     page.click('#askBtn')
-    page.wait_for_function("document.getElementById('say').textContent.includes('類型：OpenRouter 帳戶每日上限')")
-    say_dl = page.inner_text('#say')
-    check(SUPER in say_dl and 'HTTP：429' in say_dl and '耗時：' in say_dl and page.is_hidden('#retryWrap'), '每日上限錯誤顯示完整診斷欄位且不顯示備援重試鈕')
+    page.wait_for_function("document.getElementById('say').textContent.includes('類型：Google 限流 429')")
+    say_rl = page.inner_text('#say')
+    check('Gemini 免費每分鐘／每日上限' in say_rl and '未自動切換其他模型' in say_rl and MODEL + ' (low)' in say_rl and 'HTTP：429' in say_rl and '耗時：' in say_rl, '429 限流錯誤顯示白話提示與完整診斷欄位（含思考檔位）')
 
-    STATE['err'] = 'busy_503'
+    STATE['err'] = 'region_blocked'
     page.click('#askBtn')
-    page.wait_for_function("document.getElementById('say').textContent.includes('類型：NVIDIA 節點忙碌 503')")
-    say_503 = page.inner_text('#say')
-    check(SUPER in say_503 and 'HTTP：503' in say_503 and '耗時：' in say_503 and page.is_hidden('#retryWrap'), '附圖遇 503 顯示節點忙碌且禁止顯示純文字備援鈕')
+    page.wait_for_function("document.getElementById('say').textContent.includes('類型：地區封鎖')")
+    say_rb = page.inner_text('#say')
+    check('iad1' in say_rb and MODEL + ' (low)' in say_rb and 'HTTP：400' in say_rb, '地區封鎖顯示明確原因與模型 (low)')
 
     STATE['err'] = 'server_timeout'
     page.click('#askBtn')
     page.wait_for_function("document.getElementById('say').textContent.includes('類型：後端逾時')")
     say_st = page.inner_text('#say')
-    check(SUPER in say_st and 'HTTP：504' in say_st and '耗時：160.1 秒' in say_st, 'NDJSON 後端逾時顯示類型、模型、HTTP 504 與耗時')
-
-    STATE['err'] = 'reasoning_exhausted'
-    page.click('#askBtn')
-    page.wait_for_function("document.getElementById('say').textContent.includes('類型：推理耗盡預算（無正文）')")
-    say_re = page.inner_text('#say')
-    check(SUPER in say_re and '耗時：48.2 秒' in say_re, '推理耗盡無正文顯示明確白話類型與耗時')
+    check(MODEL + ' (low)' in say_st and 'HTTP：504' in say_st and '耗時：180.1 秒' in say_st, 'NDJSON 後端逾時顯示類型、模型 (low)、HTTP 504 與耗時')
 
     STATE['err'] = 'raw_504'
     page.click('#askBtn')
     page.wait_for_function("document.getElementById('say').textContent.includes('HTTP：504') && document.getElementById('say').textContent.includes('詳情：HTTP 504')")
     say_r504 = page.inner_text('#say')
-    check('類型：後端逾時' in say_r504 and SUPER in say_r504 and '耗時：' in say_r504, '純文字 HTTP 504 平台逾時也分類為後端逾時並顯示診斷欄位')
+    check('類型：後端逾時' in say_r504 and MODEL + ' (low)' in say_r504 and '耗時：' in say_r504, '純文字 HTTP 504 平台逾時也分類為後端逾時並顯示診斷欄位')
     STATE['err'] = None
 
     STATE['empty'] = True
@@ -282,12 +270,21 @@ def web_mode(b, url, img):
     page.click('#askBtn')
     page.wait_for_function("document.getElementById('records').textContent.includes('測試之書')")
     last = calls[-1]
-    check(NOTE in last['prompt'] and '【核對】' in last['prompt'] and len(last['images']) == 1 and last['images'][0]['type'] in ('image/jpeg', 'image/png') and last['images'][0]['data'], '網頁版提問含重述、【核對】及相片')
+    img_info = page.evaluate("""async (im) => {
+      const bin = atob(im.data), u = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+      const bmp = await createImageBitmap(new Blob([u], {type: im.type}));
+      const out = {type: im.type, w: bmp.width, h: bmp.height};
+      bmp.close();
+      return out;
+    }""", last['images'][0])
+    check(img_info['type'] == 'image/jpeg' and max(img_info['w'], img_info['h']) <= 1600, f'大尺寸 PNG 經 shrink() 壓縮為 <=1600px JPEG（實際：{img_info}）')
+    check(NOTE in last['prompt'] and '【核對】' in last['prompt'] and len(last['images']) == 1 and 'model' not in last, '網頁版提問含重述、【核對】與相片且不送多餘 model 欄位')
     check('承鏈' in last['prompt'] and '替換測試' in last['prompt'] and '淨效益轉負' in last['prompt'] and '領域機制' in last['prompt'], '提問要求首尾承接的推理鎖鏈、負收益臨界、替換測試、領域機制')
     check('逐環自查' in last['prompt'] and '可觀察的預測' in last['prompt'], '提問要求鎖鏈逐環自查，事實型主張以可觀察預測收尾')
     check('[已檢索確認]' in last['prompt'] and '[讀者貼入原文]' in last['prompt'] and '[未驗證—缺來源]' in last['prompt'] and '[原書主張]' in last['prompt'] and '[讀者拆解]' in last['prompt'], '提問含書籍事實與核心概念閘門來源標籤及原書／拆解區分')
     check('鏈1：' in last['prompt'] and '鏈5：' in last['prompt'] and '五環鎖鏈' in last['prompt'], '提問要求讀者視角第一性原理五環鎖鏈')
-    check('答覆來源：OpenRouter · ' + SUPER_VER in page.inner_text('#records'), '記錄下方顯示 OpenRouter 實際回傳 model 名稱')
+    check('答覆來源：Gemini · ' + MODEL_TAG in page.inner_text('#records'), '記錄下方顯示 Gemini 實際回傳模型與思考檔位')
     check(last.get('search') is True and '後端獨立檢索提供證據包' in last['prompt'] and '你不能上網' not in last['prompt'], '網頁版核對交由後端獨立檢索提供證據包，模型不假裝自行上網')
     check('網上來源 1 個' in page.inner_text('#records'), '記錄顯示網上來源（只留 http 連結）')
     say = page.inner_text('#say')
@@ -297,11 +294,11 @@ def web_mode(b, url, img):
     page.wait_for_function("document.getElementById('records').textContent.includes('測試之書')")
     check(page.input_value('#pass') == 'secret', '重新載入後記得通行碼，記錄仍在')
 
-    # 新書推介：自動搜尋＋手動備援重試按鈕
+    # 新書推介：自動搜尋＋顯示實際回傳模型與思考檔位
     page.wait_for_function("document.getElementById('recsText').textContent.includes('新書甲')")
     rc = [c for c in calls if '你是選書顧問' in c['prompt']]
     check(len(rc) == 1 and '測試之書' in rc[0]['prompt'] and '不限任何圖書館' in rc[0]['prompt'] and not rc[0]['images'], '自動推介：用獨立檢索、帶已讀書目、不限圖書館')
-    check('模型：' + SUPER_VER in page.inner_text('#recsSay'), '新書推介顯示 API 實際回傳 model 名稱')
+    check('模型：' + MODEL_TAG in page.inner_text('#recsSay'), '新書推介顯示 API 實際回傳模型與思考檔位')
     links = page.eval_on_selector_all('#recsSrc a', 'as => as.map(a => a.href)')
     check(links == ['https://example.com/new-book'], '推介來源只顯示 http 連結')
     check(page.evaluate("JSON.parse(localStorage.getItem('reading-log:recs')).text").startswith('書名：新書甲'), '推介存在 reading-log: 前綴鍵')
@@ -310,54 +307,48 @@ def web_mode(b, url, img):
     page.wait_for_timeout(500)
     check(len([c for c in calls if '你是選書顧問' in c['prompt']]) == 1, '一星期內重新打開不會再搜尋')
     check(page.evaluate("+localStorage.getItem('reading-log:recs-tried') > 0"), '記錄上次自動搜尋時間')
-    STATE['err'] = 'busy_429_once'
-    page.click('#recsBtn')
-    page.wait_for_function("document.getElementById('recsSay').textContent.includes('NVIDIA 節點忙碌 429')")
-    check(page.is_visible('#recsRetryWrap') and FAST in page.inner_text('#recsRetryFastBtn'), '新書推介純文字遇 429 顯示手動改用 Lightning 按鈕')
-    STATE['err'] = None
-    page.click('#recsRetryFastBtn')
-    page.wait_for_function("document.getElementById('recsSay').textContent.includes('模型：' + '" + FAST_VER + "')")
-    check(calls[-1].get('model') == FAST and page.is_hidden('#recsRetryWrap'), '按推介備援按鈕明確帶 model=lightning 並更新實際回傳模型')
 
-    # 模式 B 純文字篩書：遇 429 → 出現手動切換按鈕 → 按下改用 lightning 重試成功
+    # 模式 B：預設不勾選 #autoDg，並支援純文字篩書
     check(page.is_hidden('#screenBookWrap') and last.get('mode') == 'A', '內文頁模式隱藏篩書書名欄並標記 mode=A')
     page.check('#modeB')
-    page.uncheck('#autoDg')
+    check(not page.is_checked('#autoDg') and page.inner_text('#askBtn') == '篩書：核心主張', '網頁版模式 B 預設不勾選「篩書後自動生成十種視覺筆記」')
     check(page.is_visible('#screenBookWrap') and page.is_disabled('#askBtn'), '篩書模式無相片無書名時停用按鈕')
     page.fill('#screenBook', '純文字測試書')
     check(page.is_enabled('#askBtn') and page.inner_text('#askBtn') == '篩書：核心主張', '網頁版模式 B 填書名即可免附相片純文字篩書')
-    STATE['err'] = 'busy_429_once'
     n_txt = len(calls)
     page.click('#askBtn')
-    page.wait_for_function("document.getElementById('say').textContent.includes('類型：NVIDIA 節點忙碌 429')")
-    check(page.is_visible('#retryWrap') and FAST in page.inner_text('#retryFastBtn'), '純文字篩書遇 429 顯示一鍵改用 Lightning 重試按鈕')
-    page.click('#retryFastBtn')
     page.wait_for_function("document.getElementById('records').textContent.includes('純文字測試書')")
-    STATE['err'] = None
-    check(calls[n_txt].get('model') is None and calls[-1].get('model') == FAST and calls[-1].get('images') == [] and calls[-1].get('query') == '純文字測試書', '手動重試按鈕明確送出 model=lightning 且不靜默偷換')
-    check('答覆來源：OpenRouter · ' + FAST_VER in page.inner_text('#records') and page.is_hidden('#retryWrap'), '手動改試成功後顯示真實 lightning model 並隱藏重試鈕')
+    check(calls[n_txt].get('images') == [] and calls[n_txt].get('query') == '純文字測試書' and not any('===版式：/' in c['prompt'] for c in calls[n_txt:]), '未勾選 #autoDg 時只送篩書不自動送視覺筆記')
+    check('答覆來源：Gemini · ' + MODEL_TAG in page.inner_text('#records'), '純文字篩書顯示實際回傳模型與思考檔位')
 
-    # 篩書一鍵（附封面圖）：循序 3 批（4+4+2）＋批間冷卻間隔＋純文字 <think>/code fence 容錯＋漏項補齊
+    # 篩書手動勾選 #autoDg（附封面圖）：先完成篩書再循序 3 批（4+4+2）＋批間冷卻間隔＋進度文字＋漏項補齊
     page.check('#autoDg')
     page.fill('#screenBook', '測試之書')
     page.set_input_files('#file', img)
-    check(page.inner_text('#askBtn') == '篩書：核心主張＋十種視覺筆記', '篩書按鈕預設同時生成十種視覺筆記')
+    check(page.inner_text('#askBtn') == '篩書：核心主張＋十種視覺筆記', '手動勾選 #autoDg 後按鈕顯示連十種視覺筆記')
+    page.evaluate("""() => {
+      window.__dgProgress = [];
+      const el = document.getElementById('dgAllSay');
+      new MutationObserver(() => window.__dgProgress.push(el.textContent)).observe(el, {childList: true, characterData: true, subtree: true});
+    }""")
     n0 = len(calls)
     dg_events.clear()
     page.click('#askBtn')
     page.wait_for_function("document.getElementById('dgAllSay').textContent.includes('已生成 10 種')", timeout=20000)
+    dg_msgs = page.evaluate("window.__dgProgress")
+    check(any('視覺筆記第 1/3 批生成中' in t for t in dg_msgs), '視覺筆記進度顯示「視覺筆記第 1/3 批生成中」')
     b_call = calls[n0]
     check(b_call.get('mode') == 'B' and b_call.get('query') == '測試之書' and '用戶指明的篩書書名／線索：測試之書' in b_call['prompt'] and page.input_value('#screenBook') == '', '篩書模式同時送出 mode=B 與書名 query 供 Stage 1 檢索，儲存後自動清空')
     dg_sizes = [len(ev[1]) for ev in dg_events]
     dg_gaps = [dg_events[i][0] - dg_events[i - 1][0] for i in range(1, len(dg_events))]
     check(dg_sizes == [4, 4, 2, 1] and all(g >= 0.06 for g in dg_gaps), f'一按篩書：循序 3 批（4+4+2）加漏項補齊（1），批間有冷卻間隔（實際：{dg_sizes}，間隔：{[round(g, 3) for g in dg_gaps]}）')
     dg = [c for c in calls[n0:] if '===版式：/' in c['prompt']]
-    check(not any(c['images'] for c in dg) and all(c.get('light') is True for c in dg) and all('篩書' in c['prompt'] for c in dg), '視覺筆記不附相片、標記 light=true 走 Lightning 且帶篩書脈絡')
+    check(not any(c['images'] for c in dg) and all(c.get('light') is True for c in dg) and all('篩書' in c['prompt'] for c in dg), '視覺筆記不附相片、標記 light=true 且帶篩書脈絡')
     check(page.evaluate("document.querySelectorAll('.dg-chip.has').length") == 10 and page.inner_text('#dgAllBtn') == '全部重新生成', '十種版式（含 <think> 與 code fence 容錯）全部解析儲存')
-    check('模型：' + FAST_VER in page.inner_text('.dg-slide[data-kind=visualnotes]'), '視覺筆記頁底顯示實際回傳 lightning model 名稱')
+    check('模型：' + MODEL_TAG in page.inner_text('.dg-slide[data-kind=visualnotes]'), '視覺筆記頁底顯示實際回傳模型與思考檔位')
     check('已生成 10 種' in page.inner_text('#say'), '上載區顯示完成')
     page.uncheck('#autoDg')
-    check(page.inner_text('#askBtn') == '篩書：核心主張', '取消剔選就只篩書')
+    check(page.inner_text('#askBtn') == '篩書：核心主張', '取消勾選就只篩書')
     check(not errors, '網頁版沒有 JavaScript 錯誤' + (('：' + errors[0]) if errors else ''))
     ctx.close()
     client_timeout_check(b, img)
@@ -379,12 +370,11 @@ def client_timeout_check(b, img):
             if self.path.startswith('/api/ask'):
                 body = json.dumps({
                     'app': '睇書記錄', 'configured': True, 'maxImages': 4,
-                    'providers': ['openrouter'],
-                    'model': 'nvidia/nemotron-3.5-super-vl:free',
-                    'modelName': 'NVIDIA: Nemotron 3.5 Super VL (free)',
-                    'fastModel': 'nvidia/nemotron-3.5-lightning:free',
-                    'fastModelName': 'NVIDIA: Nemotron 3.5 Lightning (free)',
-                    'region': 'iad1', 'maxDuration': 180, 'serverTimeoutMs': 160000, 'fetchTimeoutMs': 120,
+                    'providers': ['gemini'],
+                    'model': 'gemini-4-hydrogen',
+                    'modelName': 'Gemini 4 Hydrogen',
+                    'thinkingLevel': 'low', 'digestThinkingLevel': 'low',
+                    'region': 'iad1', 'maxDuration': 200, 'serverTimeoutMs': 180000, 'fetchTimeoutMs': 120,
                     'digestBatchSize': 4, 'digestGapMs': 80
                 }).encode('utf-8')
                 self.send_response(200)
@@ -426,7 +416,7 @@ def client_timeout_check(b, img):
         page.click('#askBtn')
         page.wait_for_function("document.getElementById('say').textContent.includes('類型：前端逾時')", timeout=5000)
         say_ct = page.inner_text('#say')
-        check('模型：nvidia/nemotron-3.5-super-vl:free' in say_ct and 'HTTP：無回應' in say_ct and '耗時：' in say_ct, '前端逾時顯示類型：前端逾時、模型、HTTP：無回應與耗時')
+        check('模型：gemini-4-hydrogen (low)' in say_ct and 'HTTP：無回應' in say_ct and '耗時：' in say_ct, '前端逾時顯示類型：前端逾時、模型 (low)、HTTP：無回應與耗時')
         ctx.close()
     finally:
         slow.shutdown()
@@ -434,32 +424,31 @@ def client_timeout_check(b, img):
 
 
 def api_check():
-    """api/ask.js：用假 Stage 1 檢索與假 OpenRouter NVIDIA 伺服器測試，不花額度。"""
+    """api/ask.js：用假 Stage 1 檢索與假 Gemini SSE 伺服器測試，不花額度。"""
     r = subprocess.run(['node', 'tests/api_check.mjs'], cwd=ROOT, capture_output=True, text=True, timeout=60)
     if r.returncode:
         check(False, 'api/ask.js 可執行：' + r.stderr[-600:])
         return
     o = json.loads(r.stdout)
-    check(o['unconfiguredOnlyLegacyGet'] is False and o['unconfiguredOnlyLegacyPost'] == 503 and o['unconfiguredGet'] is False and o['unconfiguredPost'] == 503, 'API：只有舊引擎 Key 或缺 OPENROUTER_API_KEY 時拒絕')
+    check(o['unconfiguredOnlyLegacyGet'] is False and o['unconfiguredOnlyLegacyPost'] == 503 and o['unconfiguredGet'] is False and o['unconfiguredPost'] == 503, 'API：只有舊引擎 Key 或缺 GEMINI_API_KEY 時拒絕')
     cfg = o['cfg']
-    check(cfg['configured'] is True and cfg['providers'] == ['openrouter'] and cfg['model'] == 'nvidia/nemotron-3.5-super-vl:free' and cfg['fastModel'] == 'nvidia/nemotron-3.5-lightning:free' and cfg['region'] == 'iad1' and cfg['maxDuration'] == 180 and cfg['serverTimeoutMs'] == 160000 and cfg['fetchTimeoutMs'] == 185000 and cfg['digestBatchSize'] == 4 and cfg['digestGapMs'] == 4000, 'API：GET 回報 OpenRouter 雙 NVIDIA 免費模型、iad1、180/160/185 秒逾時與防限流參數')
+    check(cfg['configured'] is True and cfg['providers'] == ['gemini'] and cfg['model'] == 'gemini-4-hydrogen' and cfg['thinkingLevel'] == 'low' and cfg['region'] == 'iad1' and cfg['maxDuration'] == 200 and cfg['serverTimeoutMs'] == 180000 and cfg['fetchTimeoutMs'] == 185000 and cfg['digestBatchSize'] == 4 and cfg['digestGapMs'] == 15000, 'API：GET 回報單一引擎 gemini-4-hydrogen、low、iad1、200/180/185 秒逾時與 15 秒批間隔')
     check(o['wrongPass'] == 401 and o['noPrompt'] == 400 and o['tooMany'] == 413 and o['badType'] == 400, 'API：通行碼、無效提問和相片被拒')
-    check(o['chineseFlags'] is True and o['blockedModelLlmCalls'] == 0 and all(x['threw'] and x['http'] == 400 and x['error'] == 'model_not_allowed' for x in o['blockedModelChecks']), 'API：中國 AI、nemotron-3-ultra-550b、付費非 :free、Gemini、Mistral 全數攔截（0 次上游呼叫）')
-    check(o['okStatus'] == 200 and o['okHeaders'] == {'tier': 'user_text', 'pool': 'openrouter', 'provider': 'openrouter', 'model': 'nvidia/nemotron-3.5-super-vl:free'}, 'API：主力串流標頭回報 OpenRouter 與 Super VL')
+    check(o['chineseFlags'] is True and o['blockedModelLlmCalls'] == 0 and all(x['threw'] and x['http'] == 400 and x['error'] == 'model_not_allowed' for x in o['blockedModelChecks']), 'API：中國 AI、OpenRouter、NVIDIA、Mistral、Gemma、:free 全數攔截（0 次上游呼叫）')
+    check(o['okStatus'] == 200 and o['okHeaders'] == {'tier': 'user_text', 'pool': 'gemini', 'provider': 'gemini', 'model': 'gemini-4-hydrogen', 'thinkingLevel': 'low'}, 'API：串流標頭回報 gemini-4-hydrogen 與 x-thinking-level: low')
     pr = o['primaryReq']
-    check(pr['path'] == '/openrouter/chat/completions' and pr['auth'] == 'Bearer or-test-key' and pr['model'] == 'nvidia/nemotron-3.5-super-vl:free' and pr['stream'] is True and pr['maxTokens'] == 20480 and pr['reasoning'] == {'max_tokens': 4096} and pr['hasImg'] is True and pr['hasStructured'] is False, 'API：主力請求開啟 SSE、帶 reasoning 4096 與 max_tokens 20480，不送 structured_outputs')
+    check('/gemini/v1/models/gemini-4-hydrogen:streamGenerateContent' in pr['path'] and pr['hasApiKey'] is True and pr['thinkingConfig'] == {'thinkingLevel': 'LOW'} and pr['maxOutputTokens'] == 65536 and pr['hasForbiddenParams'] is False and pr['hasImg'] is True, 'API：wire JSON 帶 thinkingLevel: LOW、maxOutputTokens: 65536，無禁傳參數')
+    st = o['streamTimings']
+    check(st['tThinking'] < st['geminiHeadersSentAt'] and st['tChunk1'] < st['geminiChunk2SentAt'], 'API：立即回傳 thinking 幀且零緩衝逐塊轉發正文')
     done = o['lines'][-1]
     body_text = ''.join(x.get('t', '') for x in o['lines'])
-    check(done.get('done') is True and done.get('model') == 'nvidia/nemotron-3.5-super-vl-20261015' and '內部推理' not in body_text and '[未驗證—缺來源]' in body_text, 'API：回傳 OpenRouter 真實 model 名稱且推理內容不外洩至正文')
-    lr = o['lightReq']
-    check(lr['model'] == 'nvidia/nemotron-3.5-lightning:free' and lr['contentType'] == 'string' and lr['maxTokens'] == 16384 and lr['reasoning'] == {'enabled': False} and lr['hasStructured'] is False and lr['done']['model'] == 'nvidia/nemotron-3.5-lightning-20260807', 'API：light 視覺筆記指派 Lightning 純文字、關閉推理、max_tokens 16384 且無 structured_outputs')
-    check(o['fastManualText']['model'] == 'nvidia/nemotron-3.5-lightning:free' and o['fastManualText']['reasoning'] == {'max_tokens': 2048} and o['fastManualText']['done']['done'] is True and o['fastManualImg']['status'] == 400 and o['fastManualImg']['body']['error'] == 'image_not_supported' and o['fastManualImg']['llmCalls'] == 0, 'API：手動切換 Lightning 純文字可行、附圖直接 400 攔截')
-    check(o['overrideReasoningOff'] == {'enabled': False} and o['noreason']['done'] is True and o['noreasonModels'] == ['nvidia/nemotron-3.5-super-vl:free', 'nvidia/nemotron-3.5-super-vl:free'], 'API：支援 OPENROUTER_REASONING_TOKENS 關閉推理，且遇 400 不支援時同模型重試')
-    check(o['long']['truncated'] is True and o['blocked']['error'] == 'refused' and o['empty']['error'] == 'upstream' and o['reasoningExhausted']['error'] == 'reasoning_exhausted', 'API：正確區分截短、拒答、空回覆與推理耗盡預算（無正文）')
-    check(o['dailyLimit']['last']['error'] == 'daily_limit' and o['dailyLimit']['last']['status'] == 429 and o['dailyLimit']['llmCalls'] == 1, 'API：帳戶每日上限 429 分類為 daily_limit 且零偷換')
-    check(o['busy429']['last']['error'] == 'provider_busy' and o['busy429']['last']['status'] == 429 and o['busy503']['last']['error'] == 'provider_busy' and o['busy503']['last']['status'] == 503 and o['sse503']['last']['error'] == 'provider_busy' and o['sse503']['last']['status'] == 503, 'API：NVIDIA 節點 429／503／串流中 503 全數分類為 provider_busy 且零偷換')
-    check(o['err402']['last']['error'] == 'insufficient_credits' and o['err401']['last']['error'] == 'server_key' and o['err404']['last']['error'] == 'model_unavailable', 'API：402/401/404 狀態碼準確分類')
-    check(o['timeout']['last']['error'] == 'server_timeout' and o['timeout']['last']['status'] == 504 and isinstance(o['timeout']['last'].get('elapsedMs'), (int, float)) and 'This operation was aborted' not in str(o['timeout']['last'].get('detail', '')) and o['legacyCalls'] == 0, 'API：後端逾時回報 server_timeout 504 與耗時，零呼叫 Gemini／Mistral／Groq')
+    check(done.get('done') is True and done.get('model') == 'gemini-4-hydrogen-20261112' and done.get('thinkingLevel') == 'low' and '[未驗證—缺來源]' in body_text, 'API：回傳 Gemini 真實 modelVersion 與 thinkingLevel')
+    check(o['thinkingMedium']['wireLevel'] == 'MEDIUM' and o['thinkingMedium']['doneLevel'] == 'medium' and o['thinkingMinimalFallback']['wireLevel'] == 'LOW' and o['thinkingMinimalFallback']['doneLevel'] == 'low', 'API：支援 GEMINI_THINKING=medium，無效 minimal 安全退回 LOW')
+    check(o['lightReq']['thinkingLevel'] == 'LOW' and o['lightReq']['maxOutputTokens'] == 65536 and o['lightReq']['done']['thinkingLevel'] == 'low', 'API：light 視覺筆記同走 gemini-4-hydrogen (LOW, 65536)')
+    check(o['long']['truncated'] is True and o['blocked']['error'] == 'refused' and o['empty']['error'] == 'upstream', 'API：正確區分截短、拒答與空回覆')
+    check(o['err429Rpm']['last']['error'] == 'rate_limited' and o['err429Rpm']['llmCalls'] == 1 and '[每分鐘上限]' in o['err429Rpm']['last']['detail'] and o['err429Rpd']['last']['error'] == 'rate_limited' and o['err429Rpd']['llmCalls'] == 1 and '[每日上限]' in o['err429Rpd']['last']['detail'], 'API：429 RPM／RPD 禁用 SDK 內部重試且附清晰提示')
+    check(o['regionBlocked']['last']['error'] == 'region_blocked' and o['err401']['last']['error'] == 'server_key' and o['err404']['last']['error'] == 'model_unavailable', 'API：地區封鎖／401／404 狀態碼準確分類')
+    check(o['timeout']['last']['error'] == 'server_timeout' and o['timeout']['last']['status'] == 504 and isinstance(o['timeout']['last'].get('elapsedMs'), (int, float)) and 'This operation was aborted' not in str(o['timeout']['last'].get('detail', '')) and o['legacyCalls'] == 0, 'API：後端逾時回報 server_timeout 504 與耗時，零呼叫 OpenRouter／Mistral／Groq')
     sc = o['shortCircuit']
     check(sc['tierHeader'] == 'short_circuit' and sc['llmCalls'] == 0 and '[未驗證—缺來源]' in sc['text'], 'API：零來源確定性短路不呼叫 LLM 直接回傳 [未驗證—缺來源]')
     check(o['userTextBranch']['tierHeader'] == 'user_text' and o['userTextBranch']['s1Calls'] == 0 and '[讀者貼入原文]' in o['userTextBranch']['sentPrompt'], 'API：分流 A 跳過網頁搜尋並標記 [讀者貼入原文]')
@@ -473,5 +462,3 @@ def api_check():
 
 if __name__ == '__main__':
     main()
-
-
