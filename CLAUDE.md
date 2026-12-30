@@ -2,7 +2,7 @@
 
 用戶以繁體中文（粵語口吻）溝通；介面文字一律用繁體中文書面語。用戶要求「不需迎合」：有問題直接講。
 
-**基準**：Claude 版是睇書記錄的正式基準（記錄、模型卡、複習以它為準）；Vercel 網頁版（Google 官方 API 單一引擎：`gemini-4-hydrogen`）主要方便在 iPad 與手機使用，記錄要靠匯出／匯入備份搬回 Claude 版。2026-11-27 起 Claude 版改用新 artifact（舊 BpatGZuPqyWHMYNGSt6ksF 停用，資料用備份搬）。
+**基準**：Claude 版是睇書記錄的正式基準（記錄、模型卡、複習以它為準）；Vercel 網頁版（OpenRouter NVIDIA 免費模型：`nvidia/nemotron-3.5-super-vl:free` 主力＋`nvidia/nemotron-3.5-lightning:free` 純文字批次／手動備援）主要方便在 iPad 與手機使用，記錄要靠匯出／匯入備份搬回 Claude 版。2026-11-27 起 Claude 版改用新 artifact（舊 BpatGZuPqyWHMYNGSt6ksF 停用，資料用備份搬）。
 
 ## 結構
 
@@ -10,7 +10,7 @@
 - `src/bg.jpg`：宇宙背景相片。`src/VERSION`：發佈日期，每次發佈改為當日。
 - `build.py`：產生 `index.html`（GitHub Pages 版，commit）、`dist/reading-log.html`（Claude 版，不 commit）、`METHOD.md`（方法全文，commit）。
 - 同一份程式碼三種運行方式：有 `window.claude` 就用 Claude 的 `db`、`sample`、`assets`、`downloads`；沒有就用瀏覽器 IndexedDB（資料庫名 `reading-log`），答覆改為複製提問文字、貼上答覆。
-- Vercel 網頁版：同網站有 `api/ask`（`api/ask.js`＋集中設定檔 `api/models.js`：Stage 1 零成本獨立檢索＋確定性事實閘門 → Stage 2 **單一引擎 Google 官方 Gemini API `gemini-4-hydrogen`（Gemini 4 Hydrogen）**，已移除 OpenRouter／Mistral／Groq 路由與自動降級，嚴禁靜默切換模型；不綁定 Gemini 內建 `googleSearch`；`vercel.json` 明確鎖定美國執行區域 `iad1`（避開 `hkg1`）及 `maxDuration: 120`（單次後端逾時 90 秒、總預算 110 秒、前端安全逾時 125 秒）；全書整理十種視覺筆記在網頁版改為循序 3 批（`4 + 4 + 2`）加批間冷卻間隔 4 秒，避免觸發免費層 RPM 上限；遇 `429`、區域封鎖或逾時立刻停下並以白話輸出結構化診斷（類型、模型、HTTP 狀態碼、耗時秒數）；網頁版模式 B 支援免附相片直接輸入書名／網址作純文字篩書；**用戶不用任何中國 AI**（`api/models.js` 的 `assertAllowedModel` 守門），不可加回；不要預設經第三方用 Claude（Anthropic 不在香港提供服務）；僅需 `GEMINI_API_KEY` 與 `APP_PASSCODE`；可選 `GEMINI_THINKING`（合法值 `LOW`／`MEDIUM`／`HIGH`／`XHIGH`／`OFF`，預設 `XHIGH`；`light: true` 全書整理用 `MEDIUM`））就經它取得答覆，記錄仍用 IndexedDB；GitHub Pages 沒有這個路徑，維持複製模式。網頁版的篩書、核對和「新書推介」都用 `search: true`（由後端 Stage 1 獨立檢索，結果存入 `sources`）；每次回答下方顯示 API 實際回傳的模型名稱（優先讀 `modelVersion`）；新書推介每星期自動更新一次，結果存在 localStorage `reading-log:recs`，不入資料庫。
+- Vercel 網頁版：同網站有 `api/ask`（`api/ask.js`＋集中設定檔 `api/models.js`：Stage 1 零成本獨立檢索＋確定性事實閘門 → Stage 2 **OpenRouter NVIDIA 免費模型**：主力 `nvidia/nemotron-3.5-super-vl:free`（文字＋圖片＋影片；負責篩書、深度整理、新書推介與附圖提問；預設開啟推理、`max_tokens: 20480`、`reasoning.max_tokens: 4096`），純文字批次／手動備援 `nvidia/nemotron-3.5-lightning:free`（純文字；僅供「十種視覺筆記」等純文字批次，或主力失敗且請求**無附圖**時由用戶點擊按鈕手動改試；視覺筆記關閉推理 `reasoning.enabled: false`、`max_tokens: 16384` 且不送 `response_format`/`structured_outputs`，前端容錯清除 `<think>` 與 Markdown code fence）；嚴禁靜默切換模型；排除 `nvidia/nemotron-3-ultra-550b-a55b:free`、所有非 `:free` 付費模型、Gemini／Gemma 與 Mistral；`vercel.json` 明確鎖定美國執行區域 `iad1` 及 `maxDuration: 180`（單次後端逾時 160 秒、總預算 170 秒、前端安全逾時 185 秒）；全書整理十種視覺筆記改為循序 3 批（`4 + 4 + 2`）加批間冷卻間隔 4 秒；遇失敗白話區分「OpenRouter 帳戶每日上限」、「NVIDIA 節點忙碌 429/503」、「逾時」、「推理耗盡預算（無正文）」，並列出實際模型 slug、HTTP 狀態碼與耗時秒數；網頁版模式 B 支援免附相片直接輸入書名／網址作純文字篩書；**用戶不用任何中國 AI 與中國權重衍生模型**（`api/models.js` 的 `assertAllowedModel` / `isChineseModel` 封鎖 Z.ai/GLM、DeepSeek、Qwen、Kimi、MiniMax、Particle-1 等），不可加回；不要預設經第三方用 Claude（Anthropic 不在香港提供服務）；僅需 `OPENROUTER_API_KEY` 與 `APP_PASSCODE`（可選 `OPENROUTER_REASONING_TOKENS`，`package.json` 不再需要 `@google/genai`））就經它取得答覆，記錄仍用 IndexedDB；GitHub Pages 沒有這個路徑，維持複製模式。網頁版的篩書、核對和「新書推介」都用 `search: true`（由後端 Stage 1 獨立檢索，結果存入 `sources`）；每次回答下方顯示 OpenRouter API 實際回傳的 `model` 欄位名稱；新書推介每星期自動更新一次，結果存在 localStorage `reading-log:recs`，不入資料庫。
 
 ## 更新流程
 
@@ -22,7 +22,7 @@
    - commit 作者要用用戶的 GitHub 帳戶（`asdc3es513thy <322116925+asdc3es513thy@users.noreply.github.com>`，`git config user.name／user.email`），否則 Vercel 免費版會擋住自動部署；Claude 以 `Co-Authored-By` 註明。不要用用戶的私人電郵。
 6. 兩邊頁底的版本號必須相同。
 7. 自動協作：用戶帶來其他 AI 的檔案或報告，或要求更新時，Claude 直接完成以上 1–6，推送分支後用 `gh api repos/asdc3es513thy/reading/pulls` 開 PR，只回覆 PR 連結；不要叫用戶手動上載檔案。用戶合併後，確認 `main` 已更新。
-8. 同步 claude.ai Reading Project：合併後用 Projects 工具覆寫同名文件（`reading-log (1).html` ← `index.html`，`ask (6).js`、`models.js`、`README (6).md`、`METHOD (6).md`、`CLAUDE (6).md`、`WORKFLOW (6).md`、`package (6).json`、`vercel (6).json`），內容沒有改的不要重寫。
+8. 同步 claude.ai Reading Project：合併後用 Projects 工具覆寫同名文件（`reading-log (1).html` ← `index.html`，`ask (6).js`、`models.js`、`README (6).md`、`METHOD (6).md`、`CLAUDE (6).md`、`WORKFLOW (6).md`、`package (6).json`、`vercel (6).json`），內容沒有改的不要重寫（`package.json` 已移除 `@google/genai`）。
 
 ## 用戶已定案、不可自行改動
 
