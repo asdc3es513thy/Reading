@@ -180,7 +180,7 @@ details.chap>summary .n{color:var(--muted);font-weight:400;font-size:.85rem;whit
         <textarea id="note" maxlength="4000"></textarea>
         <p class="msg" id="noteCount"></p>
       </div>
-      <label class="f" id="screenBookWrap" hidden>選填：書名／作者（或書評網址）— 僅拍封面時填上，供後端檢索書目與書評<input type="text" id="screenBook" list="bookNames" maxlength="200" placeholder="例如：刻意練習 Anders Ericsson（若已拍詳細目錄可留空）"></label>
+      <label class="f" id="screenBookWrap" hidden>書名／作者（或書評網址）— 網頁版可免附相片直接作純文字篩書，或拍封面時填上供後端檢索書目與書評<input type="text" id="screenBook" list="bookNames" maxlength="200" placeholder="例如：刻意練習 Anders Ericsson（若已拍詳細目錄可留空）"></label>
       <label class="pick" id="pickLabel"><input type="file" id="file" accept="image/jpeg,image/png,image/webp" multiple><span id="pickText"></span></label>
       <div class="thumbs nozoom" id="preview" hidden></div>
       <details class="opt">
@@ -220,7 +220,7 @@ details.chap>summary .n{color:var(--muted);font-weight:400;font-size:.85rem;whit
 
     <section class="card" id="recsCard" hidden>
       <div class="row between"><h2>新書推介</h2><button type="button" id="recsBtn" class="small">更新推介</button></div>
-      <p class="msg">每星期第一次打開會自動更新，也可隨時按「更新推介」。按「當前要解決的問題」和已讀書目，用 Google 搜尋近一年出版的書，不限圖書館館藏。推介本身也是假說：先用 Entry Filter 篩，再決定讀不讀。</p>
+      <p class="msg">每星期第一次打開會自動更新，也可隨時按「更新推介」。按「當前要解決的問題」和已讀書目，由後端獨立檢索近一年出版的書訊與書評，再交由 Gemini 4 Hydrogen 整理，不限圖書館館藏。推介本身也是假說：先用 Entry Filter 篩，再決定讀不讀。</p>
       <p class="msg" id="recsSay" hidden></p>
       <p class="answer" id="recsText"></p>
       <ul class="msg" id="recsSrc" hidden></ul>
@@ -466,7 +466,7 @@ details.chap>summary .n{color:var(--muted);font-weight:400;font-size:.85rem;whit
 
   <footer class="foot">
     <p class="msg" id="whereAmI"></p>
-    <p class="msg">版本 2026-12-04 · 7a11521 · 原始檔：<a class="link" href="https://github.com/asdc3es513thy/Reading" target="_blank" rel="noopener">GitHub Reading</a></p>
+    <p class="msg">版本 2026-12-30 · 67314e2 · 原始檔：<a class="link" href="https://github.com/asdc3es513thy/Reading" target="_blank" rel="noopener">GitHub Reading</a></p>
   </footer>
 </div>
 
@@ -706,25 +706,29 @@ function conceptsOf(t){
 const curMode = () => document.querySelector('input[name="mode"]:checked').value === 'B' ? 'B' : 'A';
 function flipNow(){ const f = S.flip; return f && f.at && Date.now() - f.at < FLIP_MS ? f : null; }
 function gate(){
-  const mode = curMode(), n = plain($('note').value).length;
+  const mode = curMode(), n = plain($('note').value).length, sb = plain($('screenBook').value).length;
+  if (mode === 'B' && S.web) {
+    if (!S.files.length && !sb) return {ok: false, msg: '請上載封面／目錄相片，或在上面輸入書名／作者（或書評網址）作純文字篩書。'};
+    return {ok: true, msg: ''};
+  }
   if (!S.files.length) return {ok: false, msg: mode === 'A' ? '寫好重述後，打開書影低這一頁，才可交 Claude 核對。' : '先上載封面、目錄或前言的相片。'};
   if (mode === 'A' && n < MIN_NOTE) return {ok: false, msg: '重述還差 ' + (MIN_NOTE - n) + ' 字：先合上書自己寫，才可交 Claude 核對。' + (n ? '' : '如果這是封面或目錄，請在上面「這一頁是」揀「封面／目錄：篩書」，不用重述。')};
   return {ok: true, msg: ''};
 }
 function renderComposer(){
-  const mode = curMode(), n = plain($('note').value).length, g = gate(), fl = flipNow();
+  const mode = curMode(), n = plain($('note').value).length, sb = plain($('screenBook').value).length, g = gate(), fl = flipNow();
   $('noteWrap').hidden = mode === 'B';
   $('screenBookWrap').hidden = mode !== 'B';
   $('modeHint').textContent = mode === 'A'
     ? '先合上書寫重述，再影這一頁。Claude 只做核對：你覆蓋了、遺漏了、講錯了哪些要點。'
-    : '未讀內文時用：不用重述，直接取得核心主張、批評，和這本書值不值得讀。';
+    : (S.web ? '未讀內文時用：不用重述；可影封面／目錄，或直接輸入書名／作者（或書評網址）作純文字篩書。' : '未讀內文時用：不用重述，直接取得核心主張、批評，和這本書值不值得讀。');
   $('noteCount').textContent = '已寫 ' + n + ' 字（最少 ' + MIN_NOTE + ' 字）';
   $('pickText').textContent = S.files.length ? '已選 ' + S.files.length + ' 張，按此重選' : (mode === 'A' ? '② 打開書，影這一頁' : '＋ 影封面、目錄或前言');
   const autoDg = mode === 'B' && !!S.sample && $('autoDg').checked;
   $('autoDgWrap').hidden = mode !== 'B' || !S.sample;
   $('askBtn').textContent = mode === 'A' ? '核對我的重述' : autoDg ? '篩書：核心主張＋十種視覺筆記' : '篩書：核心主張';
   $('askBtn').disabled = $('copyBtn').disabled = S.busy || !!S.digBusy || !g.ok;
-  $('saveOnlyBtn').disabled = S.busy || (!S.files.length && !(mode === 'A' && n));
+  $('saveOnlyBtn').disabled = S.busy || (!S.files.length && !(mode === 'A' && n) && !(mode === 'B' && S.web && sb));
   msgTo('gateMsg', g.msg);
   $('calmLabel').textContent = '這次閱讀前有入定' + (fl ? '（擲硬幣：' + (fl.result === 'calm' ? '入定' : '不入定') + '）' : '');
 }
@@ -747,6 +751,7 @@ $('file').onchange = () => {
 };
 for (const r of document.querySelectorAll('input[name="mode"]')) r.onchange = renderComposer;
 $('note').oninput = () => { store(DRAFT_KEY, $('note').value); renderComposer(); };
+$('screenBook').oninput = renderComposer;
 $('calm').onchange = () => { S.calmTouched = true; };
 $('autoDg').onchange = () => { store(AUTO_DG_KEY, $('autoDg').checked ? '1' : '0'); renderComposer(); };
 $('goal').onchange = () => { S.goalLoaded = true; if (S.db) S.db.doc('practice/goal').set({text: $('goal').value.trim(), updatedAt: Date.now()}).catch(() => {}); };
@@ -767,18 +772,50 @@ function errCopy(code){
     case 'not_granted': case 'sampling_disabled': case 'not_declared': case 'capability_disabled': case 'capability_removed':
       $('askBtn').hidden = true; $('copyBtn').hidden = false;
       return '這個頁面未獲准使用 Claude。可改按「複製提問文字並儲存」，到 Claude 對話取得答覆。';
-    case 'rate_limited': return '用量已到上限或請求太頻密，請稍後再試；可以先按「只儲存」。';
+    case 'rate_limited': return 'Gemini 4 Hydrogen 目前達到速率或每日免費上限，請稍後再試（未自動切換其他模型）。可以先按「只儲存」。';
+    case 'region_blocked': return 'Gemini 4 Hydrogen 目前無法在此伺服器區域使用，請確認 Vercel 執行區域為美國 iad1（非香港 hkg1），並稍後再試（未自動切換其他模型）。';
+    case 'client_timeout': return '瀏覽器等待伺服器回應逾時，可能是網路不穩或請求處理過久，請稍後再試（未自動切換其他模型）；可以先按「只儲存」。';
+    case 'server_timeout': case 'timeout': return 'Gemini 4 Hydrogen 後端處理逾時，請稍後再試（未自動切換其他模型）；可以先按「只儲存」。';
+    case 'model_unavailable': return '目前設定的 Gemini 模型（gemini-4-hydrogen）暫時無法存取，請檢查設定或 API 權限（未自動切換其他模型）。';
     case 'image_rejected': case 'images_unavailable': return '相片無法讀取，請換一張 JPEG 或 PNG。';
     case 'session_expired': return '登入已過期，請重新登入後再試。';
     case 'no_pass': return '請先在上面輸入通行碼。';
     case 'empty': return 'AI 沒有回覆任何內容，未儲存，請再試一次。';
     case 'bad_pass': return '通行碼不正確，請檢查後再試。';
-    case 'not_configured': case 'server_key': return '網站的 AI 金鑰未設定好或已失效，請在 Vercel 檢查 GEMINI_API_KEY、MISTRAL_API_KEY、GROQ_API_KEY、OPENROUTER_API_KEY 和 APP_PASSCODE。';
+    case 'not_configured': case 'server_key': return '網站的 AI 金鑰未設定好或已失效，請在 Vercel 檢查 GEMINI_API_KEY 和 APP_PASSCODE。';
     case 'too_many_images': return '相片太多，一次最多 ' + S.maxImg + ' 張。';
     case 'refused': return 'AI 拒絕處理這個內容，請換一張相片或修改文字。';
     case 'prompt_too_large': return '文字太長，請縮短你的重述。';
     default: return '連線中斷，未能完成答覆，請再試一次。';
   }
+}
+function errKind(code){
+  switch (code) {
+    case 'client_timeout': return '前端逾時';
+    case 'server_timeout': case 'timeout': return '後端逾時';
+    case 'rate_limited': return 'Google 限流 429';
+    case 'region_blocked': return '地區封鎖';
+    case 'server_key': case 'not_configured': return '金鑰或設定錯誤';
+    case 'model_unavailable': return '模型無法存取';
+    case 'refused': return '安全過濾拒答';
+    case 'image_rejected': case 'images_unavailable': return '相片格式遭拒';
+    case 'bad_pass': case 'no_pass': return '通行碼錯誤';
+    case 'empty': return '空回覆';
+    case 'network': return '網路中斷';
+    default: return '上游錯誤';
+  }
+}
+function fmtErrMsg(e){
+  const code = e && e.code;
+  const base = errCopy(code);
+  if (!S.web || code === 'no_pass') {
+    return base + '（錯誤代碼：' + (code || ('script：' + String((e && e.message) || e).slice(0, 120))) + (e && e.detail ? '；' + e.detail : '') + '）';
+  }
+  const model = (e && e.model) || S.model || 'gemini-4-hydrogen';
+  const httpText = (e && e.status) ? String(e.status) : '無回應';
+  const secText = (e && typeof e.elapsedMs === 'number') ? (e.elapsedMs / 1000).toFixed(1) + ' 秒' : '未知';
+  const detail = e && e.detail ? String(e.detail) : (!code && e && e.message ? String(e.message).slice(0, 120) : '');
+  return base + '［類型：' + errKind(code) + '｜模型：' + model + '｜HTTP：' + httpText + '｜耗時：' + secText + (detail ? '｜詳情：' + detail : '') + '］';
 }
 function setBusy(v){ S.busy = v; $('stopBtn').hidden = !v; renderComposer(); }
 function draftRecord(mode, note){
@@ -809,13 +846,13 @@ async function submit(withAnswer){
   if (S.busy || !S.db) return;
   const mode = curMode(), note = mode === 'A' ? $('note').value.trim() : '', screenBook = mode === 'B' ? $('screenBook').value.trim() : '';
   if (withAnswer) { if (!S.sample) return; const g = gate(); if (!g.ok) { say(g.msg); return; } }
-  else if (!S.files.length && !note) { say('請先上載相片或寫下重述。'); return; }
+  else if (!S.files.length && !note && !(mode === 'B' && S.web && screenBook)) { say(mode === 'B' && S.web ? '請先上載相片或填寫書名／作者。' : '請先上載相片或寫下重述。'); return; }
   setBusy(true); say('');
   const blobs = await Promise.all(S.files.map(shrink));
   const rec = draftRecord(mode, note);
   if (screenBook) rec.bookTitle = cleanScreenTitle(screenBook);
   if (withAnswer) {
-    $('live').hidden = false; $('liveText').textContent = '思考中…通常需要十多秒至一分鐘。';
+    $('live').hidden = false; $('liveText').textContent = S.web ? ((S.modelName || 'Gemini 4 Hydrogen') + ' 思考中…串流輸出中，可隨時按「停止」取消。') : '思考中…通常需要十多秒至一分鐘。';
     S.ctl = new AbortController();
     try {
       const imgs = S.maxImg > 0 ? blobs : [];
@@ -828,7 +865,7 @@ async function submit(withAnswer){
     } catch (e) {
       const kept = e && e.text ? e.text : '';
       $('liveText').textContent = kept; $('live').hidden = !kept;
-      say(e && e.code === 'cancelled' ? '已停止，未儲存。' : errCopy(e && e.code) + '（錯誤代碼：' + ((e && e.code) || ('script：' + String((e && e.message) || e).slice(0, 120))) + (e && e.detail ? '；' + e.detail : '') + '）');
+      say(e && e.code === 'cancelled' ? '已停止，未儲存。' : fmtErrMsg(e));
       setBusy(false); return;
     }
   }
@@ -919,7 +956,7 @@ function entryNode(e){
           const oldPrefix = 'g' + hid(oldBk) + '-';
           for (const g of [...S.digests].filter(d => (cleanTitle(d.bookTitle) || NOBOOK) === oldBk || d.id.startsWith(oldPrefix))) {
             const nid = dgId(newBk, g.kind), hasNew = S.digests.some(x => x.id === nid);
-            const payload = {bookTitle: newBk, kind: g.kind, text: g.text, done: Array.isArray(g.done) ? g.done : [], createdAt: g.createdAt || Date.now(), updatedAt: g.updatedAt || Date.now()};
+            const payload = {bookTitle: newBk, kind: g.kind, text: g.text, done: Array.isArray(g.done) ? g.done : [], createdAt: g.createdAt || Date.now(), updatedAt: g.updatedAt || Date.now(), ...(g.model ? {model: g.model} : {})};
             if (g.id !== nid) await S.db.doc('digests/' + g.id).delete();
             if (!hasNew) await S.db.doc('digests/' + nid).set(payload);
           }
@@ -1096,66 +1133,69 @@ function splitDigests(raw){
   if (cur) map[cur] = buf.join('\n');
   return map;
 }
-async function saveDigest(bk, kind, text){
+async function saveDigest(bk, kind, text, model){
   if (!text || parseDigest(text, kind).empty) return false;
   const doc = S.digests.find(x => x.id === dgId(bk, kind));
-  await S.db.doc('digests/' + dgId(bk, kind)).set({bookTitle: bk, kind, text: text.trim(), done: [], createdAt: doc ? doc.createdAt || Date.now() : Date.now(), updatedAt: Date.now()});
+  const payload = {bookTitle: bk, kind, text: text.trim(), done: [], createdAt: doc ? doc.createdAt || Date.now() : Date.now(), updatedAt: Date.now()};
+  if (model) payload.model = String(model).slice(0, 80);
+  await S.db.doc('digests/' + dgId(bk, kind)).set(payload);
   return true;
 }
-// 一鍵生成：首輪拆成每批 5 個版式並行請求，未成功的次輪改為串行補齊；只補未有的，全部已有就全部重畫
+function waitGap(ms, signal){
+  if (!ms || ms <= 0) return Promise.resolve();
+  if (signal && signal.aborted) return Promise.reject({code: 'cancelled'});
+  return new Promise((resolve, reject) => {
+    const onAbort = () => { clearTimeout(t); reject({code: 'cancelled'}); };
+    const t = setTimeout(() => { if (signal) signal.removeEventListener('abort', onAbort); resolve(); }, ms);
+    if (signal) signal.addEventListener('abort', onAbort, {once: true});
+  });
+}
+// 一鍵生成：全程循序排隊分批（網頁版預設 4+4+2 共 3 批，批間冷卻間隔避免觸發免費層 RPM 上限），未成功的次輪再循序補齊
 async function genAllDigests(bk, extra){
   if (!S.db || !S.sample || S.digBusy) return '';
   const all = DG.map(d => d[0]), missing = all.filter(k => !S.digests.some(x => x.id === dgId(bk, k)));
   const target = missing.length ? missing : all, done = new Set(), ctl = new AbortController();
+  const batchSize = S.web ? (S.digestBatchSize || 4) : 5;
+  const gapMs = S.web ? (S.digestGapMs ?? 4000) : 0;
+  const gapLabel = gapMs >= 1000 ? Math.round(gapMs / 1000) + ' 秒' : gapMs + ' 毫秒';
   const show = t => msgTo('dgAllSay', t);
-  const fmtErr = e => errCopy(e && e.code) + '（錯誤代碼：' + ((e && e.code) || 'script') + (e && e.detail ? '；' + e.detail : '') + '）';
-  const fatal = e => ['bad_pass', 'no_pass', 'not_configured', 'server_key'].includes(e && e.code);
+  const fmtErr = fmtErrMsg;
+  const fatal = e => ['bad_pass', 'no_pass', 'not_configured', 'server_key', 'rate_limited', 'region_blocked', 'model_unavailable'].includes(e && e.code);
   S.digBusy = bk + '|*'; S.dgCtl = ctl; renderRecords(); renderComposer();
-  let err = '';
+  let err = '', stopFatal = false;
   try {
     for (let round = 0; round < 2; round++) {
       const left = target.filter(k => !done.has(k));
-      if (!left.length || ctl.signal.aborted) break;
+      if (!left.length || ctl.signal.aborted || stopFatal) break;
       const chunks = [];
-      for (let i = 0; i < left.length; i += 5) chunks.push(left.slice(i, i + 5));
-      if (round === 0 && chunks.length > 1) {
-        const recv = chunks.map(() => 0);
-        const showPar = () => {
-          if (ctl.signal.aborted) return;
-          const got = recv.reduce((a, b) => a + b, 0);
-          show('首輪並行生成中（共 ' + chunks.length + ' 批，已收到 ' + got + '/' + left.length + '，已完成 ' + done.size + '/' + target.length + '）…');
-        };
-        showPar();
-        let stopFatal = false;
-        const settled = await Promise.allSettled(chunks.map(async (chunk, bi) => {
-          const r = await S.sample(digestPrompt(bk, chunk, extra), {signal: ctl.signal, light: true,
-            onText: ({text}) => { recv[bi] = Math.min(chunk.length, Object.keys(splitDigests(text)).length); showPar(); }});
-          const map = splitDigests(r.text);
-          recv[bi] = Math.min(chunk.length, Object.keys(map).length);
-          for (const k of chunk) if (!ctl.signal.aborted && await saveDigest(bk, k, map[k])) done.add(k);
-          showPar();
-        }));
-        const errs = [];
-        for (const s of settled) if (s.status === 'rejected') {
-          const e = s.reason;
-          if (!(e && e.code === 'cancelled') && !ctl.signal.aborted) {
-            errs.push(fmtErr(e));
-            if (fatal(e)) stopFatal = true;
-          }
+      for (let i = 0; i < left.length; i += batchSize) chunks.push(left.slice(i, i + batchSize));
+      if (round > 0 && gapMs > 0) {
+        show('間隔 ' + gapLabel + '後開始補齊第 ' + round + ' 輪（避免限流）…');
+        await waitGap(gapMs, ctl.signal);
+      } else if (round === 0 && S.web && extra && gapMs > 0) {
+        show('篩書已完成，間隔 ' + gapLabel + '後開始第 1/' + chunks.length + ' 批視覺筆記（避免限流）…');
+        await waitGap(gapMs, ctl.signal);
+      }
+      if (round > 0) err = '';
+      for (let ci = 0; ci < chunks.length; ci++) {
+        if (ctl.signal.aborted || stopFatal) break;
+        if (ci > 0 && gapMs > 0) {
+          show('第 ' + ci + '/' + chunks.length + ' 批完成（已完成 ' + done.size + '/' + target.length + '），間隔 ' + gapLabel + '後開始第 ' + (ci + 1) + '/' + chunks.length + ' 批（避免限流）…');
+          await waitGap(gapMs, ctl.signal);
         }
-        if (errs.length) err = errs[0];
-        if (stopFatal) break;
-      } else {
-        err = '';
-        for (const chunk of chunks) {
-          if (ctl.signal.aborted) break;
-          const names = chunk.map(k => DGK[k][1]).join('、');
-          const head = (round ? '補齊第 ' + round + ' 輪：' : '生成中：') + names;
-          show(head + '（已完成 ' + done.size + '/' + target.length + '）…');
+        if (ctl.signal.aborted) break;
+        const chunk = chunks[ci], names = chunk.map(k => DGK[k][1]).join('、');
+        const head = (round ? '補齊第 ' + round + ' 輪・' : '') + '第 ' + (ci + 1) + '/' + chunks.length + ' 批生成中（' + names + '）';
+        show(head + '（已完成 ' + done.size + '/' + target.length + '）…');
+        try {
           const r = await S.sample(digestPrompt(bk, chunk, extra), {signal: ctl.signal, light: true,
             onText: ({text}) => show(head + '（這批已收到 ' + Object.keys(splitDigests(text)).length + '/' + chunk.length + '，已完成 ' + done.size + '/' + target.length + '）…')});
           const map = splitDigests(r.text);
-          for (const k of chunk) if (await saveDigest(bk, k, map[k])) done.add(k);
+          for (const k of chunk) if (!ctl.signal.aborted && await saveDigest(bk, k, map[k], r.model || '')) done.add(k);
+        } catch (e) {
+          if ((e && e.code === 'cancelled') || ctl.signal.aborted) break;
+          err = fmtErr(e);
+          if (fatal(e)) { stopFatal = true; break; }
         }
       }
     }
@@ -1718,7 +1758,7 @@ function digestSlide(bk, kind, st){
   ttl.append(el('h4', null, '/' + kind + '　' + d[1]), el('p', 'msg', d[2]));
   const acts = el('div', 'row'), go = btn(doc ? '重新生成' : '生成', 'primary'); go.disabled = !!S.digBusy;
   acts.append(go); head.append(ttl, acts); sl.append(head);
-  const save = text => saveDigest(bk, kind, text);
+  const save = (text, model) => saveDigest(bk, kind, text, model);
   go.onclick = async () => {
     if (!S.db || S.digBusy) return;
     const prompt = digestPrompt(bk, kind); st.err = ''; st.kind = kind;
@@ -1730,11 +1770,11 @@ function digestSlide(bk, kind, st){
     S.digBusy = bk + '|' + kind; st.live = ''; renderRecords();
     try {
       const r = await S.sample(prompt, {light: true, onText: ({text}) => { st.live = text; const q = $('dgBox').querySelector('.dg-live'); if (q) q.textContent = text; }});
-      if (!(await save(r.text))) { st.err = '答覆不符合格式，未儲存，請再試。'; st.bad = r.text; }
-    } catch (e) { st.err = errCopy(e && e.code) + '（錯誤代碼：' + ((e && e.code) || 'script') + '）'; }
+      if (!(await save(r.text, r.model || ''))) { st.err = '答覆不符合格式，未儲存，請再試。'; st.bad = r.text; }
+    } catch (e) { st.err = fmtErrMsg(e); }
     S.digBusy = null; renderRecords();
   };
-  if (busy) { const p = el('p', 'answer dg-live', st.live || '整理中…通常需要半分鐘至兩分鐘。'); sl.append(p); return sl; }
+  if (busy) { const p = el('p', 'answer dg-live', st.live || (S.web ? (S.modelName || 'Gemini 4 Hydrogen') + ' 整理中…串流輸出中。' : '整理中…通常需要半分鐘至兩分鐘。')); sl.append(p); return sl; }
   if (st.err && st.kind === kind) {
     sl.append(el('p', 'msg dg-err', st.err));
     if (st.bad) { const dd = el('details', 'opt'); dd.append(el('summary', null, '看 AI 的原文'), el('p', 'answer', st.bad)); sl.append(dd); }
@@ -1767,7 +1807,7 @@ function digestSlide(bk, kind, st){
     svg.addEventListener('keydown', ev => { const g = ev.target.closest && ev.target.closest('.dg-ck'); if (g && (ev.key === ' ' || ev.key === 'Enter')) { ev.preventDefault(); toggle(g); } });
   }
   fig.append(svg); sl.append(fig);
-  const foot = el('div', 'row'); foot.append(el('span', 'time', '生成於 ' + fmt(doc.updatedAt || doc.createdAt)));
+  const foot = el('div', 'row'); foot.append(el('span', 'time', '生成於 ' + fmt(doc.updatedAt || doc.createdAt) + (doc.model ? ' · 模型：' + doc.model : '')));
   if (digestNewerCount(bk, doc) > 0) foot.append(el('span', 'tag dim', '有新筆記可更新'));
   const spacer = el('span', 'spacer'); foot.append(spacer);
   if (S.local) {
@@ -2301,7 +2341,7 @@ function route(){
   }
 }
 function renderAll(){ renderComposer(); renderRecords(); renderCards(); renderPractice(); }
-/* ---------- web answers: same-site /api/ask (Vercel: Gemini → OpenRouter → Mistral), used only outside Claude ---------- */
+/* ---------- web answers: same-site /api/ask (Vercel: single-engine Gemini 4 Hydrogen), used only outside Claude ---------- */
 const PASS_KEY = 'reading-log:api-pass';
 function remoteSample(max){
   const ask = async (prompt, opts = {}) => {
@@ -2313,35 +2353,90 @@ function remoteSample(max){
       const u = await blobToDataUrl(b), i = u.indexOf(',');
       images.push({type: (b.type || 'image/jpeg'), data: u.slice(i + 1)});
     }
-    let r;
-    try { r = await fetch('api/ask', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({prompt, images, pass, search: !!opts.search, light: !!opts.light, ...(opts.mode ? {mode: opts.mode} : {}), ...(opts.query ? {query: String(opts.query)} : {})}), signal: opts.signal}); }
-    catch (e) { throw {code: e && e.name === 'AbortError' ? 'cancelled' : 'network'}; }
-    if (!r.ok) { let c = ''; try { c = (await r.json()).error; } catch (e) {} if (c === 'bad_pass') store(PASS_KEY, ''); throw {code: c || 'upstream', detail: c ? '' : 'HTTP ' + r.status}; }
-    const rd = r.body.getReader(), dec = new TextDecoder();
-    let buf = '', text = '', end = null;
-    const line = l => {
-      if (!l.trim()) return;
-      const o = JSON.parse(l);
-      if (o.t) { text += o.t; if (opts.onText) opts.onText({text}); }
-      else if (o.error) throw {code: o.error, detail: o.detail || '', text};
-      else if (o.done) end = o;
-    };
-    try {
-      for (;;) {
-        const {value, done} = await rd.read();
-        if (done) break;
-        buf += dec.decode(value, {stream: true});
-        let k; while ((k = buf.indexOf('\n')) >= 0) { line(buf.slice(0, k)); buf = buf.slice(k + 1); }
-      }
-      line(buf);
-    } catch (e) {
-      if (e && e.code) throw e;
-      throw {code: e && e.name === 'AbortError' ? 'cancelled' : 'network', text};
+    const fallbackModel = S.model || 'gemini-4-hydrogen';
+    const timeoutMs = typeof S.fetchTimeoutMs === 'number' ? S.fetchTimeoutMs : 125000;
+    const startedAt = Date.now();
+    const reqCtl = new AbortController();
+    let clientTimedOut = false;
+    const onOuterAbort = () => reqCtl.abort();
+    if (opts.signal) {
+      if (opts.signal.aborted) reqCtl.abort();
+      else opts.signal.addEventListener('abort', onOuterAbort, {once: true});
     }
-    if (!end) throw {code: 'network', text};
-    if (!text.trim()) throw {code: 'empty', detail: end.provider || ''};
-    const engine = [ENGINE[end.provider] || end.provider, end.model, end.retrieval ? '檢索 ' + end.retrieval : ''].filter(Boolean).join(' · ');
-    return {text, truncated: !!end.truncated, sources: Array.isArray(end.sources) ? end.sources : [], skipped: Array.isArray(end.skipped) ? end.skipped.map(String) : [], engine};
+    const timer = timeoutMs > 0 ? setTimeout(() => { clientTimedOut = true; reqCtl.abort(); }, timeoutMs) : null;
+    const timeoutDetail = () => '瀏覽器等待回應超過 ' + (timeoutMs >= 1000 ? Math.round(timeoutMs / 1000) + ' 秒' : timeoutMs + ' 毫秒');
+    try {
+      let r;
+      try {
+        r = await fetch('api/ask', {
+          method: 'POST',
+          headers: {'content-type': 'application/json'},
+          body: JSON.stringify({prompt, images, pass, search: !!opts.search, light: !!opts.light, ...(opts.mode ? {mode: opts.mode} : {}), ...(opts.query ? {query: String(opts.query)} : {})}),
+          signal: reqCtl.signal
+        });
+      } catch (e) {
+        if (clientTimedOut) throw {code: 'client_timeout', model: fallbackModel, status: 0, elapsedMs: Date.now() - startedAt, detail: timeoutDetail()};
+        if (opts.signal && opts.signal.aborted) throw {code: 'cancelled'};
+        if (e && e.name === 'AbortError') throw {code: 'cancelled'};
+        throw {code: 'network', model: fallbackModel, status: 0, elapsedMs: Date.now() - startedAt, detail: String((e && e.message) || '連線失敗').slice(0, 160)};
+      }
+      if (!r.ok) {
+        let j = {};
+        try { j = (await r.json()) || {}; } catch (e) {}
+        const c = j.error || (r.status === 504 || r.status === 408 ? 'server_timeout' : r.status === 429 ? 'rate_limited' : 'upstream');
+        if (c === 'bad_pass') store(PASS_KEY, '');
+        throw {
+          code: c,
+          model: j.model || fallbackModel,
+          status: j.status || r.status,
+          elapsedMs: typeof j.elapsedMs === 'number' ? j.elapsedMs : (Date.now() - startedAt),
+          detail: j.detail || (j.error ? '' : 'HTTP ' + r.status)
+        };
+      }
+      const rd = r.body.getReader(), dec = new TextDecoder();
+      let buf = '', text = '', end = null;
+      const line = l => {
+        if (!l.trim()) return;
+        const o = JSON.parse(l);
+        if (!o.error && !o.t && !o.done && typeof o.status === 'string') return;
+        if (o.t) { text += o.t; if (opts.onText) opts.onText({text}); }
+        else if (o.error) {
+          throw {
+            code: o.error,
+            detail: o.detail || '',
+            model: o.model || fallbackModel,
+            status: typeof o.status === 'number' ? o.status : 0,
+            elapsedMs: typeof o.elapsedMs === 'number' ? o.elapsedMs : (Date.now() - startedAt),
+            text
+          };
+        }
+        else if (o.done) end = o;
+      };
+      try {
+        for (;;) {
+          const {value, done} = await rd.read();
+          if (done) break;
+          buf += dec.decode(value, {stream: true});
+          let k; while ((k = buf.indexOf('\n')) >= 0) { line(buf.slice(0, k)); buf = buf.slice(k + 1); }
+        }
+        buf += dec.decode();
+        line(buf);
+      } catch (e) {
+        if (e && e.code) throw e;
+        if (clientTimedOut) throw {code: 'client_timeout', model: fallbackModel, status: 0, elapsedMs: Date.now() - startedAt, detail: timeoutDetail(), text};
+        if (opts.signal && opts.signal.aborted) throw {code: 'cancelled', text};
+        if (e && e.name === 'AbortError') throw {code: 'cancelled', text};
+        throw {code: 'network', model: fallbackModel, status: r.status || 0, elapsedMs: Date.now() - startedAt, detail: String((e && e.message) || '串流中斷').slice(0, 160), text};
+      }
+      if (!end) throw {code: 'network', model: fallbackModel, status: r.status || 0, elapsedMs: Date.now() - startedAt, detail: '串流未完整結束', text};
+      if (!text.trim()) throw {code: 'empty', model: end.model || fallbackModel, status: r.status || 200, elapsedMs: Date.now() - startedAt, detail: end.model || end.provider || ''};
+      const model = end.model || '';
+      const engine = [ENGINE[end.provider] || end.provider, model, end.retrieval ? '檢索 ' + end.retrieval : ''].filter(Boolean).join(' · ');
+      return {text, truncated: !!end.truncated, sources: Array.isArray(end.sources) ? end.sources : [], skipped: Array.isArray(end.skipped) ? end.skipped.map(String) : [], engine, model};
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (opts.signal) opts.signal.removeEventListener('abort', onOuterAbort);
+    }
   };
   ask.limits = async () => ({images: {maxCount: max}});
   return ask;
@@ -2381,7 +2476,7 @@ function renderRecs(){
     li.append(a); ul.append(li);
   }
   ul.hidden = !ul.childNodes.length;
-  if (r && !S.recsBusy) msgTo('recsSay', '更新於 ' + fmt(r.at) + (ul.hidden ? '' : '。來源：'));
+  if (r && !S.recsBusy) msgTo('recsSay', '更新於 ' + fmt(r.at) + (r.model ? ' · 模型：' + r.model : '') + (ul.hidden ? '' : '。來源：'));
 }
 async function loadRecs(auto){
   if (!S.web || S.recsBusy) return;
@@ -2393,11 +2488,11 @@ async function loadRecs(auto){
   S.recsBusy = true; $('recsBtn').disabled = true; msgTo('recsSay', '搜尋新書中…通常需要半分鐘至兩分鐘。');
   try {
     const r = await S.sample(recsPrompt(), {search: true, onText: ({text}) => { $('recsText').textContent = text; }});
-    store(RECS_KEY, JSON.stringify({at: Date.now(), text: r.text, sources: r.sources || []}));
+    store(RECS_KEY, JSON.stringify({at: Date.now(), text: r.text, sources: r.sources || [], ...(r.model ? {model: r.model} : {})}));
     S.recsBusy = false; renderRecs();
   } catch (e) {
     S.recsBusy = false; renderRecs();
-    msgTo('recsSay', '未能更新推介：' + errCopy(e && e.code) + '（錯誤代碼：' + ((e && e.code) || 'script') + (e && e.detail ? '；' + e.detail : '') + '）');
+    msgTo('recsSay', '未能更新推介：' + fmtErrMsg(e));
   }
   $('recsBtn').disabled = false;
 }
@@ -2410,11 +2505,15 @@ async function detectApi(){
     return c && c.app === '睇書記錄' && c.configured ? c : null;
   } catch (e) { return null; }
 }
-const ENGINE = {gemini: 'Gemini', mistral: 'Mistral', groq: 'Groq', openrouter: 'OpenRouter', github: 'GitHub Models', none: '事實閘門短路'};
+const ENGINE = {gemini: 'Gemini', none: '事實閘門短路'};
 function renderWhere(inClaude, web){
   const p = $('whereAmI'), a = el('a', 'link'); p.textContent = '';
   a.target = '_blank'; a.rel = 'noopener';
-  if (web) { const n = (Array.isArray(web.providers) && web.providers.length ? web.providers : ['gemini']).map(x => ENGINE[x] || x); a.href = CLAUDE_URL; a.textContent = '打開 Claude 版'; p.append('你正在用網頁版：上載後經本網站取得 AI 答覆（' + n[0] + (n[1] ? '，後備 ' + n.slice(1).join('、') : '') + '），記錄只存在這部裝置的瀏覽器。'); }
+  if (web) {
+    const label = web.modelName || web.model || 'Gemini 4 Hydrogen';
+    a.href = CLAUDE_URL; a.textContent = '打開 Claude 版';
+    p.append('你正在用網頁版：上載後經本網站取得 AI 答覆（Google Gemini：' + label + '，單一引擎不自動降級），記錄只存在這部裝置的瀏覽器。');
+  }
   else if (inClaude) { a.href = PAGES_URL; a.textContent = '打開 GitHub 版（備用）'; p.append('你正在用 Claude 版：上載後自動答覆，記錄跟你的 Claude 帳戶。'); }
   else { a.href = CLAUDE_URL; a.textContent = '打開 Claude 版'; p.append('你正在用 GitHub 版：記錄只存在這部裝置的瀏覽器，答覆要複製到 Claude 取得。'); }
   p.append(' ', a);
@@ -2425,7 +2524,14 @@ async function start(){
   const use = n => inClaude ? window.claude.use(n).catch(() => null) : Promise.resolve(null);
   const [db, claudeSample, assets, downloads, api] = await Promise.all([use('db'), use('sample'), use('assets'), use('downloads'), inClaude ? null : detectApi()]);
   const sample = claudeSample || (api ? remoteSample(Math.max(1, Math.min(api.maxImages || 4, 4))) : null);
-  if (api) { $('passWrap').hidden = false; $('pass').value = load(PASS_KEY); renderWhere(false, api); }
+  if (api) {
+    S.model = api.model || 'gemini-4-hydrogen';
+    S.modelName = api.modelName || 'Gemini 4 Hydrogen';
+    S.digestBatchSize = Math.max(1, Math.min(10, Number(api.digestBatchSize) || 4));
+    S.digestGapMs = Math.max(0, Number(api.digestGapMs ?? 4000));
+    S.fetchTimeoutMs = Math.max(0, Number(api.fetchTimeoutMs ?? 125000));
+    $('passWrap').hidden = false; $('pass').value = load(PASS_KEY); renderWhere(false, api);
+  }
   S.web = !!api && !claudeSample;
   if (S.web) { $('recsCard').hidden = false; renderRecs(); }
   S.sample = sample; S.downloads = downloads;

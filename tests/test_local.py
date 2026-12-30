@@ -135,32 +135,69 @@ DG_BODY = '題：測試\n節：甲｜說明\n點：一\n連：甲 → 乙｜導�
 
 
 def web_mode(b, url, img):
-    """Vercel 網頁版：/api/ask 存在時，按「核對我的重述」即經本網站取得答覆。"""
+    """Vercel 網頁版：/api/ask 存在時，單一引擎 Gemini 4 Hydrogen（無自動降級），支援純文字篩書與循序三批視覺筆記。"""
+    import time
     calls = []
+    dg_events = []
 
     def handle(route):
         r = route.request
         if r.method == 'GET':
-            return route.fulfill(status=200, content_type='application/json', body=json.dumps({'app': '睇書記錄', 'configured': True, 'maxImages': 4, 'providers': ['mistral', 'gemini']}))
+            return route.fulfill(status=200, content_type='application/json', body=json.dumps({
+                'app': '睇書記錄', 'configured': True, 'maxImages': 4,
+                'providers': ['gemini'], 'model': 'gemini-4-hydrogen',
+                'modelName': 'Gemini 4 Hydrogen', 'region': 'iad1',
+                'maxDuration': 120, 'serverTimeoutMs': 90000, 'fetchTimeoutMs': 125000,
+                'digestBatchSize': 4, 'digestGapMs': 80
+            }))
         body = json.loads(r.post_data)
         calls.append(body)
         if body.get('pass') != 'secret':
             return route.fulfill(status=401, content_type='application/json', body='{"error":"bad_pass"}')
+        if STATE.get('err') == 'rate_limited':
+            return route.fulfill(status=200, content_type='application/x-ndjson', body=json.dumps({
+                'error': 'rate_limited', 'detail': 'gemini-4-hydrogen 429 quota',
+                'model': 'gemini-4-hydrogen', 'status': 429, 'elapsedMs': 320
+            }, ensure_ascii=False) + '\n')
+        if STATE.get('err') == 'region_blocked':
+            return route.fulfill(status=200, content_type='application/x-ndjson', body=json.dumps({
+                'error': 'region_blocked', 'detail': 'gemini-4-hydrogen 400 location not supported',
+                'model': 'gemini-4-hydrogen', 'status': 400, 'elapsedMs': 180
+            }, ensure_ascii=False) + '\n')
+        if STATE.get('err') == 'server_timeout':
+            return route.fulfill(status=200, content_type='application/x-ndjson', body=json.dumps({
+                'error': 'server_timeout', 'detail': '後端等待回應逾時（超過 90 秒）',
+                'model': 'gemini-4-hydrogen', 'status': 504, 'elapsedMs': 90100
+            }, ensure_ascii=False) + '\n')
+        if STATE.get('err') == 'raw_504':
+            return route.fulfill(status=504, content_type='text/plain', body='FUNCTION_INVOCATION_TIMEOUT')
         if 'EMPTY' in body.get('prompt', '') or STATE.get('empty'):
-            return route.fulfill(status=200, content_type='application/x-ndjson', body='{"done":true,"truncated":false,"provider":"mistral"}\n')
+            return route.fulfill(status=200, content_type='application/x-ndjson', body='{"status":"thinking","model":"gemini-4-hydrogen"}\n{"done":true,"truncated":false,"provider":"gemini","model":"gemini-4-hydrogen-20261112"}\n')
         if '你是選書顧問' in body.get('prompt', ''):
-            done = {'done': True, 'truncated': False, 'sources': [{'title': '出版社新書頁', 'uri': 'https://example.com/new-book'}, {'title': '壞連結', 'uri': 'javascript:alert(1)'}]}
-            lines = [json.dumps({'t': RECS}, ensure_ascii=False), json.dumps(done, ensure_ascii=False)]
+            done = {'done': True, 'truncated': False, 'provider': 'gemini', 'model': 'gemini-4-hydrogen-20261112', 'sources': [{'title': '出版社新書頁', 'uri': 'https://example.com/new-book'}, {'title': '壞連結', 'uri': 'javascript:alert(1)'}]}
+            lines = [json.dumps({'status': 'thinking', 'model': 'gemini-4-hydrogen'}), json.dumps({'t': RECS}, ensure_ascii=False), json.dumps(done, ensure_ascii=False)]
             return route.fulfill(status=200, content_type='application/x-ndjson', body='\n'.join(lines) + '\n')
-        kinds = re.findall(r'===版式：/(\w+)===', body.get('prompt', ''))
+        kinds = re.findall(r'^===版式：/([a-z]+)===', body.get('prompt', ''), re.M)
         if kinds:
             STATE['dg'] = STATE.get('dg', 0) + 1
+            dg_events.append((time.monotonic(), list(kinds)))
             if STATE['dg'] == 1:
-                kinds = [k for k in kinds if k != 'quotes']   # 第一批故意漏一個，測試自動補齊
+                kinds = [k for k in dg_events[-1][1] if k != 'themes']   # 第 1 批故意漏 1 種，測試循序補齊
             text = ''.join('===版式：/' + k + '===\n' + DG_BODY + '\n' for k in kinds)
-            lines = [json.dumps({'t': text}, ensure_ascii=False), '{"done":true,"truncated":false,"provider":"openrouter"}']
+            done = {'done': True, 'truncated': False, 'provider': 'gemini', 'model': 'gemini-4-hydrogen-20261112'}
+            lines = [json.dumps({'status': 'thinking', 'model': 'gemini-4-hydrogen'}), json.dumps({'t': text}, ensure_ascii=False), json.dumps(done, ensure_ascii=False)]
             return route.fulfill(status=200, content_type='application/x-ndjson', body='\n'.join(lines) + '\n')
-        lines = [json.dumps({'t': ANSWER[:30]}, ensure_ascii=False), json.dumps({'t': ANSWER[30:]}, ensure_ascii=False), json.dumps({'done': True, 'truncated': False, 'provider': 'openrouter', 'model': 'test/model:free', 'skipped': ['gemini-3.1-pro-preview 429 quota'], 'sources': [{'title': '書評甲', 'uri': 'https://example.com/review'}, {'title': '壞', 'uri': 'javascript:x'}]}, ensure_ascii=False)]
+        if body.get('query') == '純文字測試書':
+            text_ans = '書名：《純文字測試書》\n章節：封面\n類型：論點書\n\n【核心主張】\n主張一。\n【背景與批評】批評。\n【第一性原理】推理。\n【解構】假設。\n【下一步】行動。'
+            done = {'done': True, 'truncated': False, 'provider': 'gemini', 'model': 'gemini-4-hydrogen-20261112', 'retrieval': 'L0+L1(ddg+jina)', 'skipped': [], 'sources': [{'title': '書評乙', 'uri': 'https://example.com/review-b'}]}
+            lines = [json.dumps({'status': 'thinking', 'model': 'gemini-4-hydrogen'}), json.dumps({'t': text_ans}, ensure_ascii=False), json.dumps(done, ensure_ascii=False)]
+            return route.fulfill(status=200, content_type='application/x-ndjson', body='\n'.join(lines) + '\n')
+        lines = [
+            json.dumps({'status': 'thinking', 'model': 'gemini-4-hydrogen'}),
+            json.dumps({'t': ANSWER[:30]}, ensure_ascii=False),
+            json.dumps({'t': ANSWER[30:]}, ensure_ascii=False),
+            json.dumps({'done': True, 'truncated': False, 'provider': 'gemini', 'model': 'gemini-4-hydrogen-20261112', 'retrieval': 'user_text', 'skipped': [], 'sources': [{'title': '書評甲', 'uri': 'https://example.com/review'}, {'title': '壞', 'uri': 'javascript:x'}]}, ensure_ascii=False)
+        ]
         return route.fulfill(status=200, content_type='application/x-ndjson', body='\n'.join(lines) + '\n')
 
     ctx = b.new_context()
@@ -171,7 +208,8 @@ def web_mode(b, url, img):
     page.goto(url + 'index.html')
     page.wait_for_function("document.getElementById('whereAmI').textContent.includes('網頁版')")
     check(page.is_visible('#recsCard') and not any('你是選書顧問' in c['prompt'] for c in calls), '網頁版顯示新書推介；未有通行碼不會自動搜尋')
-    check('Mistral，後備 Gemini' in page.inner_text('#whereAmI'), '頁底顯示主引擎和後備')
+    where = page.inner_text('#whereAmI')
+    check('Gemini 4 Hydrogen' in where and '單一引擎不自動降級' in where, '頁底顯示單一引擎 Gemini 4 Hydrogen（無自動降級）')
     check(page.is_visible('#askBtn') and page.is_hidden('#copyBtn') and page.is_visible('#pass'), '網頁版：顯示「核對我的重述」和通行碼欄')
 
     page.set_input_files('#file', img)
@@ -186,11 +224,37 @@ def web_mode(b, url, img):
     check(page.evaluate("document.querySelectorAll('#records article').length") == 0, '通行碼錯誤時沒有儲存')
 
     page.fill('#pass', 'secret')
+    STATE['err'] = 'rate_limited'
+    page.click('#askBtn')
+    page.wait_for_function("document.getElementById('say').textContent.includes('Gemini 4 Hydrogen 目前達到速率或每日免費上限')")
+    say429 = page.inner_text('#say')
+    check('未自動切換其他模型' in say429 and '類型：Google 限流 429' in say429 and '模型：gemini-4-hydrogen' in say429 and 'HTTP：429' in say429 and '耗時：' in say429, '429 限流時顯示白話提示、類型、模型、HTTP 與耗時')
+
+    STATE['err'] = 'region_blocked'
+    page.click('#askBtn')
+    page.wait_for_function("document.getElementById('say').textContent.includes('iad1')")
+    say_reg = page.inner_text('#say')
+    check('hkg1' in say_reg and '未自動切換其他模型' in say_reg and '類型：地區封鎖' in say_reg and '模型：gemini-4-hydrogen' in say_reg and 'HTTP：400' in say_reg and '耗時：' in say_reg, '區域限制錯誤明確提示美國 iad1（非 hkg1）與完整診斷欄位')
+
+    STATE['err'] = 'server_timeout'
+    page.click('#askBtn')
+    page.wait_for_function("document.getElementById('say').textContent.includes('類型：後端逾時')")
+    say_st = page.inner_text('#say')
+    check('模型：gemini-4-hydrogen' in say_st and 'HTTP：504' in say_st and '耗時：90.1 秒' in say_st, 'NDJSON 後端逾時顯示類型、模型、HTTP 504 與耗時')
+
+    STATE['err'] = 'raw_504'
+    page.click('#askBtn')
+    page.wait_for_function("document.getElementById('say').textContent.includes('HTTP：504') && document.getElementById('say').textContent.includes('詳情：HTTP 504')")
+    say_r504 = page.inner_text('#say')
+    check('類型：後端逾時' in say_r504 and '模型：gemini-4-hydrogen' in say_r504 and '耗時：' in say_r504, '純文字 HTTP 504 平台逾時也分類為後端逾時並顯示診斷欄位')
+    STATE['err'] = None
+
     STATE['empty'] = True
     page.click('#askBtn')
     page.wait_for_function("document.getElementById('say').textContent.includes('沒有回覆')")
     check(page.evaluate("document.querySelectorAll('#records article').length") == 0, '空答覆不會儲存，並顯示原因')
     STATE['empty'] = False
+
     page.click('#askBtn')
     page.wait_for_function("document.getElementById('records').textContent.includes('測試之書')")
     last = calls[-1]
@@ -199,10 +263,9 @@ def web_mode(b, url, img):
     check('逐環自查' in last['prompt'] and '可觀察的預測' in last['prompt'], '提問要求鎖鏈逐環自查，事實型主張以可觀察預測收尾')
     check('[已檢索確認]' in last['prompt'] and '[讀者貼入原文]' in last['prompt'] and '[未驗證—缺來源]' in last['prompt'] and '[原書主張]' in last['prompt'] and '[讀者拆解]' in last['prompt'], '提問含書籍事實與核心概念閘門來源標籤及原書／拆解區分')
     check('鏈1：' in last['prompt'] and '鏈5：' in last['prompt'] and '五環鎖鏈' in last['prompt'], '提問要求讀者視角第一性原理五環鎖鏈')
-    check('答覆來源：OpenRouter · test/model:free' in page.inner_text('#records'), '記錄顯示答覆來源（引擎和模型）')
+    check('答覆來源：Gemini · gemini-4-hydrogen-20261112' in page.inner_text('#records'), '記錄下方顯示 API 實際回傳模型名稱')
     check(last.get('search') is True and '後端獨立檢索提供證據包' in last['prompt'] and '你不能上網' not in last['prompt'], '網頁版核對交由後端獨立檢索提供證據包，模型不假裝自行上網')
-    rec_txt = page.inner_text('#records')
-    check('未能使用（已改用下一個）：gemini-3.1-pro-preview 429 quota' in rec_txt and '網上來源 1 個' in rec_txt, '記錄顯示未能使用的引擎原因和網上來源（只留 http 連結）')
+    check('網上來源 1 個' in page.inner_text('#records'), '記錄顯示網上來源（只留 http 連結）')
     say = page.inner_text('#say')
     check('覆蓋 2/3' in say and '講錯 1' in say, '網頁版答覆解析出覆蓋和講錯')
     check(page.evaluate("localStorage.getItem('reading-log:api-pass')") == 'secret', '通行碼記在 reading-log: 前綴鍵')
@@ -210,10 +273,11 @@ def web_mode(b, url, img):
     page.wait_for_function("document.getElementById('records').textContent.includes('測試之書')")
     check(page.input_value('#pass') == 'secret', '重新載入後記得通行碼，記錄仍在')
 
-    # 新書推介：有通行碼、未有推介 → 打開即自動搜尋一次
+    # 新書推介：有通行碼、未有推介 → 打開即自動搜尋一次，並顯示實際模型名稱
     page.wait_for_function("document.getElementById('recsText').textContent.includes('新書甲')")
     rc = [c for c in calls if '你是選書顧問' in c['prompt']]
-    check(len(rc) == 1 and '測試之書' in rc[0]['prompt'] and '不限任何圖書館' in rc[0]['prompt'] and not rc[0]['images'], '自動推介：用搜尋、帶已讀書目、不限圖書館')
+    check(len(rc) == 1 and '測試之書' in rc[0]['prompt'] and '不限任何圖書館' in rc[0]['prompt'] and not rc[0]['images'], '自動推介：用獨立檢索、帶已讀書目、不限圖書館')
+    check('模型：gemini-4-hydrogen-20261112' in page.inner_text('#recsSay'), '新書推介顯示 API 實際回傳模型名稱')
     links = page.eval_on_selector_all('#recsSrc a', 'as => as.map(a => a.href)')
     check(links == ['https://example.com/new-book'], '推介來源只顯示 http 連結')
     check(page.evaluate("JSON.parse(localStorage.getItem('reading-log:recs')).text").startswith('書名：新書甲'), '推介存在 reading-log: 前綴鍵')
@@ -225,85 +289,147 @@ def web_mode(b, url, img):
     page.click('#recsBtn')
     page.wait_for_function("document.getElementById('recsSay').textContent.includes('更新於')")
     check(len([c for c in calls if '你是選書顧問' in c['prompt']]) == 2, '按「更新推介」即重新搜尋')
-    # 篩書一鍵：核心主張＋十種視覺筆記，並支援僅拍封面時一併送出書名供 Stage 1 檢索
+
+    # 模式 B 純文字篩書（網頁版免附相片，只填書名）
     check(page.is_hidden('#screenBookWrap') and last.get('mode') == 'A', '內文頁模式隱藏篩書書名欄並標記 mode=A')
     page.check('#modeB')
-    check(page.is_visible('#screenBookWrap'), '篩書模式顯示選填書名／作者欄')
+    page.uncheck('#autoDg')
+    check(page.is_visible('#screenBookWrap') and page.is_disabled('#askBtn'), '篩書模式無相片無書名時停用按鈕')
+    page.fill('#screenBook', '純文字測試書')
+    check(page.is_enabled('#askBtn') and page.inner_text('#askBtn') == '篩書：核心主張', '網頁版模式 B 填書名即可免附相片純文字篩書')
+    n_txt = len(calls)
+    page.click('#askBtn')
+    page.wait_for_function("document.getElementById('records').textContent.includes('純文字測試書')")
+    txt_call = calls[n_txt]
+    check(txt_call.get('mode') == 'B' and txt_call.get('images') == [] and txt_call.get('query') == '純文字測試書', '純文字篩書送出 mode=B、空 images 與書名 query')
+
+    # 篩書一鍵（附封面圖）：循序 3 批（4+4+2）＋批間冷卻間隔＋漏項次輪循序補齊
+    page.check('#autoDg')
     page.fill('#screenBook', '測試之書')
     page.set_input_files('#file', img)
     check(page.inner_text('#askBtn') == '篩書：核心主張＋十種視覺筆記', '篩書按鈕預設同時生成十種視覺筆記')
     n0 = len(calls)
+    dg_events.clear()
     page.click('#askBtn')
     page.wait_for_function("document.getElementById('dgAllSay').textContent.includes('已生成 10 種')", timeout=20000)
     b_call = calls[n0]
     check(b_call.get('mode') == 'B' and b_call.get('query') == '測試之書' and '用戶指明的篩書書名／線索：測試之書' in b_call['prompt'] and page.input_value('#screenBook') == '', '篩書模式同時送出 mode=B 與書名 query 供 Stage 1 檢索，儲存後自動清空')
+    dg_sizes = [len(ev[1]) for ev in dg_events]
+    dg_gaps = [dg_events[i][0] - dg_events[i - 1][0] for i in range(1, len(dg_events))]
+    check(dg_sizes == [4, 4, 2, 1] and all(g >= 0.06 for g in dg_gaps), f'一按篩書：循序 3 批（4+4+2）加漏項補齊（1），批間有冷卻間隔（實際：{dg_sizes}，間隔：{[round(g, 3) for g in dg_gaps]}）')
     dg = [c for c in calls[n0:] if '===版式：/' in c['prompt']]
-    check(len(dg) == 3 and not any(c['images'] for c in dg) and all('篩書' in c['prompt'] for c in dg), '一按篩書：兩批生成十種，漏了的自動補齊，不附相片')
+    check(not any(c['images'] for c in dg) and all('篩書' in c['prompt'] for c in dg), '視覺筆記不附相片且帶篩書脈絡')
     check(page.evaluate("document.querySelectorAll('.dg-chip.has').length") == 10 and page.inner_text('#dgAllBtn') == '全部重新生成', '十種版式全部儲存')
+    check('模型：gemini-4-hydrogen-20261112' in page.inner_text('.dg-slide[data-kind=visualnotes]'), '視覺筆記頁底顯示 API 實際回傳模型名稱')
     check('已生成 10 種' in page.inner_text('#say'), '上載區顯示完成')
     page.uncheck('#autoDg')
     check(page.inner_text('#askBtn') == '篩書：核心主張', '取消剔選就只篩書')
     check(not errors, '網頁版沒有 JavaScript 錯誤' + (('：' + errors[0]) if errors else ''))
     ctx.close()
+    client_timeout_check(b, img)
+
+
+def client_timeout_check(b, img):
+    """真實瀏覽器 fetch 逾時（前端逾時）測試：避免 sync Playwright route sleep 阻塞。"""
+    import http.server
+    import threading
+    import time
+
+    html_bytes = (ROOT / 'index.html').read_bytes()
+
+    class SlowHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path.startswith('/api/ask'):
+                body = json.dumps({
+                    'app': '睇書記錄', 'configured': True, 'maxImages': 4,
+                    'providers': ['gemini'], 'model': 'gemini-4-hydrogen',
+                    'modelName': 'Gemini 4 Hydrogen', 'region': 'iad1',
+                    'maxDuration': 120, 'serverTimeoutMs': 90000, 'fetchTimeoutMs': 120,
+                    'digestBatchSize': 4, 'digestGapMs': 80
+                }).encode('utf-8')
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Length', str(len(html_bytes)))
+            self.end_headers()
+            self.wfile.write(html_bytes)
+
+        def do_POST(self):
+            length = int(self.headers.get('Content-Length', '0'))
+            if length:
+                self.rfile.read(length)
+            time.sleep(0.45)
+            try:
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/x-ndjson')
+                self.end_headers()
+                self.wfile.write(b'{"done":true}\n')
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    slow = http.server.ThreadingHTTPServer(('127.0.0.1', 0), SlowHandler)
+    t = threading.Thread(target=slow.serve_forever, daemon=True)
+    t.start()
+    try:
+        ctx = b.new_context()
+        page = ctx.new_page()
+        page.goto(f'http://127.0.0.1:{slow.server_port}/index.html')
+        page.wait_for_function("document.getElementById('whereAmI').textContent.includes('網頁版')")
+        page.fill('#pass', 'secret')
+        page.set_input_files('#file', img)
+        page.fill('#note', NOTE)
+        page.click('#askBtn')
+        page.wait_for_function("document.getElementById('say').textContent.includes('類型：前端逾時')", timeout=5000)
+        say_ct = page.inner_text('#say')
+        check('模型：gemini-4-hydrogen' in say_ct and 'HTTP：無回應' in say_ct and '耗時：' in say_ct, '前端逾時顯示類型：前端逾時、模型、HTTP：無回應與耗時')
+        ctx.close()
+    finally:
+        slow.shutdown()
+        slow.server_close()
 
 
 def api_check():
-    """api/ask.js：用假 Stage 1 檢索與假 Stage 2 推理伺服器測試，不花額度。"""
+    """api/ask.js：用假 Stage 1 檢索與假 Gemini 4 Hydrogen 伺服器測試，不花額度。"""
     if not (ROOT / 'node_modules' / '@google' / 'genai').exists():
         subprocess.run(['npm', 'install', '--silent'], cwd=ROOT, check=True)
     r = subprocess.run(['node', 'tests/api_check.mjs'], cwd=ROOT, capture_output=True, text=True, timeout=60)
     if r.returncode:
-        check(False, 'api/ask.js 可執行：' + r.stderr[-300:])
+        check(False, 'api/ask.js 可執行：' + r.stderr[-400:])
         return
     o = json.loads(r.stdout)
-    check(o['unconfiguredGet'] is False and o['unconfiguredPost'] == 503, 'API：未設定金鑰和通行碼時拒絕')
-    check(o['configuredGet'] is True and o['maxDuration'] == 60 and o['wrongPass'] == 401, 'API：通行碼錯誤回 401，Hobby 上限 maxDuration=60')
-    check(o['noPrompt'] == 400 and o['tooMany'] == 413 and o['badType'] == 400, 'API：無效提問和相片被拒')
-    check(o['okStatus'] == 200 and o['okHeaders'] == {'tier': 'user_text', 'provider': 'gemini', 'model': 'gemini-3.1-pro-preview'} and o['lines'][-1].get('done') and ''.join(l.get('t', '') for l in o['lines']) == '書名：《測試》\n【核對】一。', 'API：串流答覆完整並於標頭回報檢索層級與供應商')
-    check('gemini-3.1-pro-preview:streamGenerateContent' in o['path'] and o['key'] == 'test-key', 'API：用 Gemini 金鑰，預設先試 Pro（gemini-3.1-pro-preview）')
-    check('gemini-3.8-flash' in o['lightPath'] and o.get('lightFallbackPrompt') == '整理提問', 'API：light 請求（全書整理）略過 Pro，直接用 Flash，後備亦不加鎖鏈閘門提示')
-    check(o['nopro'].get('done') is True and len(o['noproPaths']) == 2 and 'gemini-3.8-flash' in o['noproPaths'][1], 'API：Pro 用不到時自動改用 Flash')
+    check(o['unconfiguredOnlyLegacyGet'] is False and o['unconfiguredOnlyLegacyPost'] == 503 and o['unconfiguredGet'] is False and o['unconfiguredPost'] == 503, 'API：只有舊引擎 Key 或缺 GEMINI_API_KEY 時拒絕（單一引擎原則）')
+    cfg = o['cfg']
+    check(cfg['configured'] is True and cfg['providers'] == ['gemini'] and cfg['model'] == 'gemini-4-hydrogen' and cfg['modelName'] == 'Gemini 4 Hydrogen' and cfg['region'] == 'iad1' and cfg['maxDuration'] == 120 and cfg['serverTimeoutMs'] == 90000 and cfg['fetchTimeoutMs'] == 125000 and cfg['digestBatchSize'] == 4 and cfg['digestGapMs'] == 4000, 'API：GET 回報單一引擎 gemini-4-hydrogen、美國 iad1 區域、120/90/125 秒逾時與防限流參數')
+    check(o['wrongPass'] == 401 and o['noPrompt'] == 400 and o['tooMany'] == 413 and o['badType'] == 400, 'API：通行碼、無效提問和相片被拒')
+    check(o['okStatus'] == 200 and o['okHeaders'] == {'tier': 'user_text', 'pool': 'gemini', 'provider': 'gemini', 'model': 'gemini-4-hydrogen'} and o['lines'][0] == {'status': 'thinking', 'model': 'gemini-4-hydrogen'}, 'API：串流立即回傳 thinking 狀態並於標頭回報檢索層級與單一模型')
+    done = o['lines'][-1]
+    check(done.get('done') is True and done.get('provider') == 'gemini' and done.get('model') == 'gemini-4-hydrogen-20261112' and done.get('requestedModel') == 'gemini-4-hydrogen' and done.get('skipped') == [], 'API：回報 API 實際回傳的 modelVersion 並維持無降級')
+    check('gemini-4-hydrogen:streamGenerateContent' in o['path'] and o['key'] == 'test-key' and o['legacyCalls'] == 0, 'API：即使設有舊引擎／錯誤模型環境變數，仍只呼叫官方 gemini-4-hydrogen')
     check(o['parts'][0] == {'inlineData': {'mimeType': 'image/png', 'data': 'AAAA'}} and o['parts'][-1] == {'text': '提問'}, 'API：相片在前、提問在後')
+    check(o['config'].get('thinkingConfig') == {'thinkingLevel': 'XHIGH'} and o['config'].get('maxOutputTokens') == 65536, 'API：預設要求 XHIGH 思考深度與 65536 輸出上限')
+    check(o['minimalConfig'].get('thinkingConfig') == {'thinkingLevel': 'XHIGH'}, 'API：GEMINI_THINKING=MINIMAL 安全退回 XHIGH')
+    check('gemini-4-hydrogen:streamGenerateContent' in o['lightReq']['path'] and o['lightReq']['config'].get('thinkingConfig') == {'thinkingLevel': 'MEDIUM'} and o['lightReq']['config'].get('maxOutputTokens') == 32768, 'API：light 請求（視覺筆記）仍呼叫 gemini-4-hydrogen，改用 MEDIUM 與 32768')
     check({k: o['long'][k] for k in ('done', 'truncated', 'stop')} == {'done': True, 'truncated': True, 'stop': 'MAX_TOKENS'}, 'API：答覆過長標示截短')
-    check(o['blocked'].get('error') == 'refused', 'API：安全封鎖回報 refused')
-    check(o['config'].get('thinkingConfig') == {'thinkingLevel': 'XHIGH'}, 'API：預設要求最高思考深度')
-    check(o['nothink'].get('done') is True, 'API：模型不接受思考深度時自動改用預設再試')
+    check(o['blocked'].get('error') == 'refused' and o['empty'].get('error') == 'upstream', 'API：安全封鎖回報 refused、空回覆回報 upstream')
+    check(o['nothink'].get('done') is True and len(o['nothinkPaths']) == 2 and all('gemini-4-hydrogen' in p for p in o['nothinkPaths']), 'API：不接受 thinking_level 時於同一模型重試')
+    check(o['quota']['last'].get('error') == 'rate_limited' and o['quota']['last'].get('model') == 'gemini-4-hydrogen' and o['quota']['last'].get('status') == 429 and isinstance(o['quota']['last'].get('elapsedMs'), (int, float)) and o['quota']['llmCalls'] == 1, 'API：429 限流回報 rate_limited、status 429 與 elapsedMs 且零降級')
+    check(o['err503']['last'].get('error') == 'upstream' and o['err503']['last'].get('status') == 503 and isinstance(o['err503']['last'].get('elapsedMs'), (int, float)) and o['err503']['llmCalls'] == 1 and o['err404']['last'].get('error') == 'model_unavailable' and o['err404']['last'].get('status') == 404 and isinstance(o['err404']['last'].get('elapsedMs'), (int, float)) and o['err404']['llmCalls'] == 1, 'API：503 與 404 透傳 status 與 elapsedMs 且零降級')
+    check(o['region400']['last'].get('error') == 'region_blocked' and o['region400']['last'].get('status') == 400 and isinstance(o['region400']['last'].get('elapsedMs'), (int, float)) and o['region400']['llmCalls'] == 1 and o['region403']['last'].get('error') == 'region_blocked' and o['region403']['last'].get('status') == 403 and isinstance(o['region403']['last'].get('elapsedMs'), (int, float)) and o['region403']['llmCalls'] == 1, 'API：400/403 區域限制回報 region_blocked、status 與 elapsedMs 且零降級')
+    check(o['timeout']['last'].get('error') == 'server_timeout' and o['timeout']['last'].get('status') == 504 and isinstance(o['timeout']['last'].get('elapsedMs'), (int, float)) and 'This operation was aborted' not in str(o['timeout']['last'].get('detail', '')) and o['timeout']['llmCalls'] == 1, 'API：後端逾時回報 server_timeout、HTTP 504 與耗時，不外洩原始 abort 字串')
     check(o['searchTools'] is None and o['plainTools'] is None, 'API：徹底剝離 Gemini googleSearch 工具綁定，純推理執行')
     uris = [s['uri'] for s in o['search'].get('sources', [])]
     check(uris.count('https://example.com/a') == 1 and 'https://example.com/a/' not in uris and 'https://example.com/review-1' in uris and 'ReadingLog/1.0' in o.get('openlibUa', ''), 'API：Stage 1 跨層來源去重並附合規 User-Agent')
-    check(o['searchHeaders'] == {'tier': 'L0+L1(ddg+jina)', 'provider': 'gemini'} and o['search'].get('retrieval') == 'L0+L1(ddg+jina)', 'API：回報 L0+L1(ddg+jina) 檢索層級與實際供應商')
-    check(o['ghGet']['providers'] == ['mistral', 'gemini'] and o['ghOnlyGet'] == ['mistral'], 'API：列出可用引擎，缺少可選 Key 靜默跳過')
-    g = o['ghReq'][0] if o['ghReq'] else {}
-    check(len(o['ghReq']) == 1 and g['auth'] == 'Bearer mi-test' and g['model'] == 'mistral-large-4-0' and g['stream'] is True and g['effort'] == 'high', 'API：Mistral 請求（Large 4、串流、最高推理深度）')
-    gc = g.get('content') or []
-    check(len(gc) == 2 and gc[0] == {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AAAA'}} and gc[1].get('type') == 'text' and gc[1].get('text', '').startswith('（系統註：你是後備引擎') and gc[1].get('text', '').endswith('\n\n提問'), 'API：Mistral 請求相片在前、提問在後')
-    check(''.join(l.get('t', '') for l in o['gh']) == '書名：《GH》\n【核對】甲。' and o['gh'][-1].get('provider') == 'mistral', 'API：Mistral 思考區塊不混入答覆，答覆完整')
-    check(o['ghFallback'].get('provider') == 'gemini' and o['ghFallbackPaths'][:2] == ['/mistral/chat/completions mistral-large-4-0', '/mistral/chat/completions mistral-medium-3-5'] and 'gemini' in o['ghFallbackPaths'][2], 'API：Mistral Large 4、Medium 3.5 都用不到時改用 Gemini')
-    check(o['ghLen'].get('truncated') is True and o['ghFilter'].get('error') == 'refused', 'API：Mistral 截短和內容過濾')
-    check(o['pro503'].get('model') == 'gemini-3.8-flash', 'API：Gemini Pro 太忙（503）時改用 Flash')
-    check(o['ghStreamErr'].get('provider') == 'gemini', 'API：Mistral 未出文字就斷線時改用 Gemini')
-    check(o['noReason'].get('provider') == 'mistral' and o['noReasonReq'] == ['high', 'undefined'], 'API：模型不接受推理深度時用預設再試')
-    check(o['orGet'] == ['openrouter', 'mistral', 'gemini'], 'API：ENGINE_ORDER 自訂順序生效')
-    r0 = o['orReq'][0] if o['orReq'] else {}
-    check(len(o['orReq']) == 1 and r0.get('auth') == 'Bearer or-test' and r0.get('title') == 'Reading Log' and r0.get('model') == 'nvidia/nemotron-3.5-super-vl:free' and r0.get('reasoning') == {'effort': 'high'} and r0.get('content', [{}])[0].get('type') == 'image_url', 'API：OpenRouter 請求（Nemotron 3.5 Super VL、最高推理深度、相片）')
-    check(''.join(l.get('t', '') for l in o['or']) == '書名：《OR》' and o['or'][-1].get('provider') == 'openrouter', 'API：OpenRouter 串流答覆完整（略過 PROCESSING 註解行）')
-    check(o['or429'].get('provider') == 'mistral' and o['or429Models'][:4] == ['nvidia/nemotron-3.5-super-vl:free', 'google/gemma-4-31b-it:free', 'nvidia/nemotron-3-ultra-550b-a55b:free', 'mistral-large-4-0'], 'API：OpenRouter 三個免費模型都用不到時改用 Mistral')
-    check(o['filtered'] == ['google/gemma-4-31b-it:free', 'mistral-large-4-0'], 'API：中國模型（含 openrouter/free 隨機路由）一律略過')
-    check(o['searchBothFirst'] == '/mistral/chat/completions' and o['searchBoth'].get('provider') == 'mistral' and o['searchBoth'].get('sources'), 'API：檢索與推理解耦，非 Gemini 供應商直接共用 Stage 1 來源')
-    check(o['ghEmpty'].get('provider') == 'gemini', 'API：Mistral 沒有文字時改用 Gemini')
-    check(o['ghJson'][0] == {'t': '書名：《JSON》'} and o['ghJson'][-1].get('provider') == 'mistral', 'API：一次過 JSON 答覆也讀得到')
-    check(o['allDown'].get('error') == 'upstream' and o['allDown'].get('detail', '').startswith('mistral') and '；gemini 503' in o['allDown'].get('detail', ''), 'API：全部失敗時列出每個引擎的原因')
-    check(o['quota'].get('error') == 'rate_limited' and o['quota'].get('detail') == 'gemini 429 You exceeded your current quota, please check your plan.', 'API：錯誤原因只顯示最內層訊息')
-    check(o['defaultOrder'] == ['gemini', 'mistral', 'groq', 'openrouter'] and o['defaultOrderNoGroq'] == ['gemini', 'mistral', 'openrouter'] and o['defaultFirst'].get('provider') == 'gemini' and o['defaultFirstPath'].startswith('/v1/models/gemini-3.1-pro-preview'), 'API：預設順序 gemini,mistral,groq,openrouter，缺 GROQ_API_KEY 時靜默跳過')
-    check(o['groqFallback'].get('provider') == 'groq' and o['groqFallback'].get('model') == 'openai/gpt-oss-120b' and '[未驗證—缺來源]' in o['groqFallbackText'], 'API：Gemini 與 Mistral 429 時自動切換至 Groq，並正規化長破折號拒答標籤')
-    check(o['geminiQuota'].get('skipped', [])[:2] and 'gemini-3.1-pro-preview' in o['geminiQuota']['skipped'][0] and 'gemini-3.8-flash' in o['geminiQuota']['skipped'][1], 'API：done 列出用不到的 Gemini 型號和原因')
-    check(o['searchFallback'].get('provider') == 'openrouter' and o['searchFallbackPrompt'].startswith('（系統註：你是後備引擎') and '系統檢索證據包' in o['searchFallbackPrompt'] and '[已檢索確認]' in o['searchFallbackPrompt'] and o['searchFallbackPrompt'].endswith('《刻意練習》提問'), 'API：四層備援降級至 OpenRouter 時仍完整保留 Stage 1 檢索證據包')
-    check('[未驗證—缺來源]' in o['searchFallbackPrompt'] and '硬拒答' in o['searchFallbackPrompt'], 'API：後備引擎與檢索證據包強制標註未驗證並硬拒答')
-    q = o['geminiQuotaPaths']
-    check(o['geminiQuota'].get('provider') == 'openrouter' and 'gemini-3.1-pro-preview' in q[0] and 'gemini-3.8-flash' in q[1] and 'mistral-large-4-0' in q and 'openai/gpt-oss-120b' in q and q[-1] == 'nvidia/nemotron-3.5-super-vl:free', 'API：Gemini → Mistral → Groq 額度全滿時自動切換至 OpenRouter')
-    check(o['timeoutHeaderProvider'] == 'groq' and o['timeoutFallback'].get('provider') == 'groq', 'API：上游逾時自動切換下一順位供應商')
+    check(o['searchHeaders'] == {'tier': 'L0+L1(ddg+jina)', 'provider': 'gemini'} and o['search'].get('retrieval') == 'L0+L1(ddg+jina)', 'API：回報 L0+L1(ddg+jina) 檢索層級與單一供應商')
     sc = o['shortCircuit']
-    check(sc['tierHeader'] == 'short_circuit' and sc['providerHeader'] == 'none' and sc['llmCalls'] == 0 and sc['s1Calls'] > 0 and '[未驗證—缺來源]' in sc['text'] and sc['done'].get('provider') == 'none', 'API：零來源確定性短路不呼叫任何 LLM 直接回傳 [未驗證—缺來源]')
+    check(sc['tierHeader'] == 'short_circuit' and sc['providerHeader'] == 'none' and sc['llmCalls'] == 0 and sc['s1Calls'] > 0 and '[未驗證—缺來源]' in sc['text'] and sc['done'].get('provider') == 'none', 'API：零來源確定性短路不呼叫 LLM 直接回傳 [未驗證—缺來源]')
     ut = o['userTextBranch']
     check(ut['tierHeader'] == 'user_text' and ut['s1Calls'] == 0 and '[讀者貼入原文]' in ut['sentPrompt'], 'API：分流 A（足夠貼入原文）跳過網頁搜尋並標記 [讀者貼入原文]')
     uj = o['urlJinaBranch']
@@ -319,7 +445,10 @@ def api_check():
     check(ma['tierHeader'] == 'user_text' and ma['s1Calls'] == 0 and '[讀者貼入原文]' in ma['sentPrompt'], 'API：模式 A（內文頁圖片）即使附書名仍嚴格跳過網頁搜尋')
     mb = o['modeBCoverSerpApi']
     check(mb['tierHeader'] == 'cover+L0+L1(serpapi+jina)' and mb['serpApiCalled'] and mb['hasInlineImage'] and '[已檢索確認]' in mb['sentPrompt'], 'API：模式 B（僅拍封面圖片＋附帶書名）允許走 L0＋SerpApi＋Jina 補證據包並保留封面圖')
+    mt = o['modeBTextOnly']
+    check(mt['tierHeader'] == 'L0+L1(ddg+jina)' and mt['llmCalls'] == 1 and mt['hasInlineImage'] is False and '[已檢索確認]' in mt['sentPrompt'], 'API：模式 B 純文字篩書（無附圖）走 Stage 1 檢索並交 gemini-4-hydrogen 分析')
     check(o['modeBCoverPromptHint']['tierHeader'] == 'cover+L0+L1(ddg+jina)' and o['modeBNoTitleNoLeak']['tierHeader'] == 'user_text' and o['modeBNoTitleNoLeak']['s1Calls'] == 0 and o['modeBCoverMissFallback']['tierHeader'] == 'user_text' and o['modeBCoverMissFallback']['llmCalls'] == 1, 'API：模式 B 支援提示詞書名免 Key 補位、未填書名不誤搜舊書、檢索零命中退回讀圖不丟棄封面')
 
 if __name__ == '__main__':
     main()
+
