@@ -11,25 +11,28 @@
 | | Claude 版（主力） | Vercel 網頁版 | GitHub 版（備用） |
 |---|---|---|---|
 | 打開 | Claude app → Artifacts →「睇書記錄」 | 你的 Vercel 網址 | https://asdc3es513thy.github.io/Reading/ |
-| 上載後答覆 | 自動（Claude） | 自動（Google 官方 Gemini 4 Hydrogen 單一引擎，不自動降級，不用中國模型；輸入通行碼，經 `api/ask.js`） | 按「複製提問文字並儲存」，到 Claude 取得答覆，再在記錄上「貼上答覆」 |
+| 上載後答覆 | 自動（Claude） | 自動（OpenRouter NVIDIA 免費模型，不用中國 AI、不自動偷換模型；輸入通行碼，經 `api/ask.js`） | 按「複製提問文字並儲存」，到 Claude 取得答覆，再在記錄上「貼上答覆」 |
 | 記錄存放 | 你的 Claude 帳戶，換裝置仍在 | 只在該裝置的瀏覽器 | 只在該裝置的瀏覽器 |
 
 ### Vercel 網頁版設定
 
 在 Vercel 專案 → Settings → Environment Variables 加以下變數，然後 Redeploy：
 
-- `GEMINI_API_KEY`：Google 官方 Gemini API 金鑰（aistudio.google.com → Get API key）。單一引擎固定呼叫 `gemini-4-hydrogen`（集中設定於 `api/models.js`），已移除 OpenRouter／Mistral／Groq 路由與自動降級，嚴禁靜默切換模型。
+- `OPENROUTER_API_KEY`：OpenRouter API 金鑰（openrouter.ai/settings/keys）。模型集中寫於 `api/models.js`：
+  - **主力引擎**：`nvidia/nemotron-3.5-super-vl:free`（文字＋圖片＋影片；負責篩書、深度整理、新書推介與附圖提問；預設 `max_tokens: 20480`、`reasoning.max_tokens: 4096`）。
+  - **純文字批次／手動備援**：`nvidia/nemotron-3.5-lightning:free`（純文字；供「十種視覺筆記」等純文字批次使用，並關閉推理 `reasoning.enabled: false`、`max_tokens: 16384`；或在主力遇 429/503/逾時且請求**無附圖**時提供按鈕給用戶手動改試）。
+  - 明確排除 `nvidia/nemotron-3-ultra-550b-a55b:free`、所有未帶 `:free` 後綴的付費模型、Gemini／Gemma、Mistral，以及所有中國 AI 與中國權重衍生模型（Z.ai/GLM、DeepSeek、Qwen、Kimi、MiniMax、Particle-1 等）。
 - `APP_PASSCODE`：自訂通行碼。網址是公開的，沒有通行碼的人不能用你的額度。
-- 可選 `GEMINI_THINKING`：思考深度 `LOW`／`MEDIUM`／`HIGH`／`XHIGH`／`OFF`，預設 `XHIGH`（最深）；「全書整理」十種視覺筆記自動降為 `MEDIUM`；傳入不支援的值（如 `MINIMAL`）會自動安全退回預設值。
-- 區域鎖定與逾時：`vercel.json` 明確鎖定美國東岸 `iad1`（避開 `hkg1`），並將 `maxDuration` 設為 `120` 秒（單次後端逾時 90 秒、總預算 110 秒、前端安全逾時 125 秒；失敗會顯示類型、模型、HTTP 狀態碼與耗時秒數）。
-- 防撞牆節奏：「全書整理」十種視覺筆記改為循序 3 批（`4 + 4 + 2`）並加入 4 秒批間冷卻間隔，避免觸發免費層每分鐘請求上限（RPM）。
-- 中國公司的模型一律不用（`api/models.js` 的 `assertAllowedModel` 守門）。
+- 可選 `OPENROUTER_REASONING_TOKENS`：覆寫推理 token 預算（設 `0`／`off` 關閉推理，或填整數如 `2048`、`4096`）。
+- 區域鎖定與逾時：`vercel.json` 明確鎖定美國東岸 `iad1`，並將 `maxDuration` 設為 `180` 秒（單次後端逾時 160 秒、總預算 170 秒、前端安全逾時 185 秒；避開 Nemotron 免費節點 P95 長延遲造成 90 秒 504 逾時）。
+- 防撞牆節奏：「全書整理」十種視覺筆記維持循序 3 批（`4 + 4 + 2`）並加入 4 秒批間冷卻間隔，由 `nvidia/nemotron-3.5-lightning:free`（純文字、關閉推理）執行，提示詞與解析器皆具純文字容錯（會自動清除 `<think>` 與 Markdown code fence，不依賴免費版未必支援的 Structured Outputs）。
+- 錯誤透明度：失敗會清楚顯示模型 slug、HTTP 狀態碼與耗時秒數，並區分「OpenRouter 帳戶每日上限」、「NVIDIA 節點忙碌 429/503」、「後端／前端逾時」、「推理耗盡預算（無正文）」；純文字任務失敗時提供一鍵改用 `nvidia/nemotron-3.5-lightning:free` 重試按鈕，絕不靜默偷換模型。
 
-注意：免費層（`gemini-4-hydrogen`）有嚴格的每分鐘與每日次數上限（遇 `429` 會直接白話提示，不會自動切換其他模型）；Google 可能用免費版的內容（包括重述和書頁相片）改進其產品。答覆由 Gemini 產生，格式未必每次與 Claude 版一致。
+注意：OpenRouter 免費模型受帳戶每日免費次數與上游 NVIDIA 節點併發限制（可能遇 `429` 或 `503`）；每次回答下方會顯示 OpenRouter API 實際回傳的 `model` 欄位名稱。答覆由 NVIDIA Nemotron 產生，格式未必每次與 Claude 版一致。
 
 未設定時，網頁版自動退回「複製提問文字」模式。
 
-網頁版另有「新書推介」：每星期第一次打開自動更新（亦可按「更新推介」），按「當前要解決的問題」和已讀書目，由後端獨立檢索近一年出版的書訊與書評，再交由 `gemini-4-hydrogen` 整理，不限圖書館；推介只存在該裝置的瀏覽器。Claude 版和 GitHub 版沒有這一節。
+網頁版另有「新書推介」：每星期第一次打開自動更新（亦可按「更新推介」），按「當前要解決的問題」和已讀書目，由後端獨立檢索近一年出版的書訊與書評，再交由 OpenRouter NVIDIA 免費引擎整理，不限圖書館；推介只存在該裝置的瀏覽器。Claude 版和 GitHub 版沒有這一節。
 
 頁底會顯示版本號。兩邊版本號相同，即代表已同步。
 
@@ -58,14 +61,15 @@
 | `METHOD.md` | 方法全文（由 `build.py` 從頁面產生，不要手改） |
 | `src/reading-log.src.html` | 唯一原始檔 |
 | `src/bg.jpg`、`src/VERSION` | 背景相片、發佈日期 |
-| `api/models.js`、`api/ask.js`、`package.json`、`vercel.json` | Vercel 網頁版的答覆函數（Google 官方 `gemini-4-hydrogen` 單一引擎，`iad1` 區域鎖定） |
+| `api/models.js`、`api/ask.js`、`package.json`、`vercel.json` | Vercel 網頁版的答覆函數（OpenRouter NVIDIA 免費模型，`iad1` 區域鎖定，`maxDuration: 180`） |
 | `build.py` | 產生 `index.html`、`METHOD.md` 和 Claude 版（`dist/`） |
 | `tests/` | 實際開瀏覽器的測試：`test_local.py` 測 GitHub 版、Vercel 網頁版和 `api/ask.js`，`test_claude.py` 測 Claude 版 |
 | `CLAUDE.md` | 給 Claude 的更新守則 |
 
 ## 更新記錄
 
-- **2026-12-30**：簡化為單一引擎架構：全部功能改由 Google 官方 Gemini API 呼叫 `gemini-4-hydrogen`（集中於 `api/models.js`），移除 OpenRouter／Mistral／Groq 路由與自動降級；`vercel.json` 鎖定執行區域 `iad1` 並將 `maxDuration` 拉長至 `120` 秒（單次後端 90 秒、前端安全逾時 125 秒）；全書整理十種視覺筆記改為循序 3 批（`4 + 4 + 2`）加 4 秒間隔避免觸發限流；回答下方顯示實際回傳模型名稱（`modelVersion`）；網頁版模式 B 支援純文字篩書；所有錯誤改顯示結構化白話診斷（類型、模型、HTTP 狀態碼、耗時秒數）。
+- **2026-12-30（二）**：因 Gemini 4 Hydrogen 免費層頻繁 90 秒 504 逾時，改用 **OpenRouter NVIDIA 免費模型**（集中於 `api/models.js`，移除 `@google/genai` 與 Gemini／Mistral 呼叫）：主力 `nvidia/nemotron-3.5-super-vl:free`（推理預算 4096、`max_tokens: 20480`），純文字批次／手動備援 `nvidia/nemotron-3.5-lightning:free`（視覺筆記關閉推理、`max_tokens: 16384`，不依賴 Structured Outputs 並強化純文字／`<think>` 容錯）；強化黑名單封鎖中國 AI、`nemotron-3-ultra-550b` 與無 `:free` 付費模型；`vercel.json` `maxDuration` 放寬至 `180` 秒（後端 160 秒、總預算 170 秒、前端 185 秒）；錯誤訊息區分「OpenRouter 帳戶每日上限」、「NVIDIA 節點忙碌 429/503」、「逾時」與「推理耗盡預算」，純文字失敗提供一鍵改用 `nvidia/nemotron-3.5-lightning:free` 重試按鈕。
+- **2026-12-30**：簡化為單一引擎架構（`gemini-4-hydrogen`），鎖定 `iad1` 區域、`maxDuration: 120`、循序 3 批視覺筆記與結構化錯誤診斷。
 - **2026-11-27（二）**：網頁版篩書和核對先用 Gemini 的 Google 搜尋（目錄、書評、批評），答覆附網上來源；記錄顯示用不到的引擎和原因；Gemini 任何 API 錯誤都改試下一個型號。
 - **2026-11-27**：Gemini 改為第一引擎，用 `gemini-3.1-pro-preview`（原預設 `gemini-3.8-pro` 不存在，實際一直用 Flash）；全書整理只用 Flash，留 Pro 額度。
 - **2026-11-26**：篩書一鍵連十種視覺筆記（兩批生成，缺漏自動補齊）；「全書整理」加一鍵生成／補齊／停止。

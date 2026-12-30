@@ -196,7 +196,8 @@ details.chap>summary .n{color:var(--muted);font-weight:400;font-size:.85rem;whit
         <button class="primary" id="copyBtn" type="button" hidden>複製提問文字並儲存</button>
         <button type="button" id="saveOnlyBtn">只儲存</button>
       </div>
-      <p class="msg" id="say" hidden></p>
+      <p class="msg" id="say" hidden aria-live="polite"></p>
+      <div class="row" id="retryWrap" hidden><button type="button" id="retryFastBtn" class="small"></button></div>
       <div class="live" id="live" hidden>
         <div class="row between"><h3>答覆</h3><button type="button" id="stopBtn" class="small">停止</button></div>
         <p id="liveText" class="answer"></p>
@@ -207,7 +208,7 @@ details.chap>summary .n{color:var(--muted);font-weight:400;font-size:.85rem;whit
 
     <section class="card" id="dgCard" hidden>
       <div class="row between"><div class="row"><h2>全書整理：十種版式</h2><span class="tag dim" id="dgStale" hidden>有新筆記可更新</span></div><button type="button" id="dgAllBtn" class="small primary" hidden>一鍵生成全部十種</button></div>
-      <p class="msg" id="dgAllSay" hidden></p>
+      <p class="msg" id="dgAllSay" hidden aria-live="polite"></p>
       <p class="msg">篩書時會自動生成十種版式；也可揀一本書，按「一鍵生成全部十種」補齊，或在單一版式按「生成」。左右掃動切換版式。AI 只用這本書已存的重述和答覆；未讀的部分不會出現。</p>
       <div class="dg-books" id="dgBooks" role="group" aria-label="揀書"></div>
       <div id="dgBox"></div>
@@ -220,8 +221,9 @@ details.chap>summary .n{color:var(--muted);font-weight:400;font-size:.85rem;whit
 
     <section class="card" id="recsCard" hidden>
       <div class="row between"><h2>新書推介</h2><button type="button" id="recsBtn" class="small">更新推介</button></div>
-      <p class="msg">每星期第一次打開會自動更新，也可隨時按「更新推介」。按「當前要解決的問題」和已讀書目，由後端獨立檢索近一年出版的書訊與書評，再交由 Gemini 4 Hydrogen 整理，不限圖書館館藏。推介本身也是假說：先用 Entry Filter 篩，再決定讀不讀。</p>
-      <p class="msg" id="recsSay" hidden></p>
+      <p class="msg">每星期第一次打開會自動更新，也可隨時按「更新推介」。按「當前要解決的問題」和已讀書目，由後端獨立檢索近一年出版的書訊與書評，再交由 OpenRouter NVIDIA 免費引擎整理，不限圖書館館藏。推介本身也是假說：先用 Entry Filter 篩，再決定讀不讀。</p>
+      <p class="msg" id="recsSay" hidden aria-live="polite"></p>
+      <div class="row" id="recsRetryWrap" hidden><button type="button" id="recsRetryFastBtn" class="small"></button></div>
       <p class="answer" id="recsText"></p>
       <ul class="msg" id="recsSrc" hidden></ul>
     </section>
@@ -466,7 +468,7 @@ details.chap>summary .n{color:var(--muted);font-weight:400;font-size:.85rem;whit
 
   <footer class="foot">
     <p class="msg" id="whereAmI"></p>
-    <p class="msg">版本 2026-12-30 · 67314e2 · 原始檔：<a class="link" href="https://github.com/asdc3es513thy/Reading" target="_blank" rel="noopener">GitHub Reading</a></p>
+    <p class="msg">版本 2026-12-30 · 868d579 · 原始檔：<a class="link" href="https://github.com/asdc3es513thy/Reading" target="_blank" rel="noopener">GitHub Reading</a></p>
   </footer>
 </div>
 
@@ -746,10 +748,11 @@ function renderPreview(){
 $('file').onchange = () => {
   const cap = Math.max(1, Math.min(S.maxImg || 4, 4)), all = [...$('file').files];
   S.files = all.slice(0, cap);
+  hideRetry('retryWrap');
   say(all.length > cap ? '一次最多 ' + cap + ' 張，已取前 ' + cap + ' 張。' : '');
   renderPreview(); renderComposer();
 };
-for (const r of document.querySelectorAll('input[name="mode"]')) r.onchange = renderComposer;
+for (const r of document.querySelectorAll('input[name="mode"]')) r.onchange = () => { hideRetry('retryWrap'); renderComposer(); };
 $('note').oninput = () => { store(DRAFT_KEY, $('note').value); renderComposer(); };
 $('screenBook').oninput = renderComposer;
 $('calm').onchange = () => { S.calmTouched = true; };
@@ -767,36 +770,59 @@ async function shrink(file){
     return b || file;
   } catch (e) { return file; }
 }
+const RETRY_FAST_CODES = new Set(['provider_busy', 'rate_limited', 'server_timeout', 'timeout', 'client_timeout', 'upstream', 'reasoning_exhausted', 'empty', 'network', 'model_unavailable']);
+function hideRetry(wrapId){ const w = $(wrapId); if (w) { w.hidden = true; const b = w.querySelector('button'); if (b) b.onclick = null; } }
+function showRetry(wrapId, btnId, onRetry){
+  const w = $(wrapId), b = $(btnId); if (!w || !b) return;
+  b.textContent = '改用 ' + (S.fastModel || 'nvidia/nemotron-3.5-lightning:free') + ' 重試';
+  b.onclick = onRetry;
+  w.hidden = false;
+}
+function canRetryFast(e, usedModel, imgCount){
+  return !!(S.web && imgCount === 0 && S.fastModel && usedModel !== S.fastModel && e && RETRY_FAST_CODES.has(e.code));
+}
 function errCopy(code){
   switch (code) {
     case 'not_granted': case 'sampling_disabled': case 'not_declared': case 'capability_disabled': case 'capability_removed':
       $('askBtn').hidden = true; $('copyBtn').hidden = false;
       return '這個頁面未獲准使用 Claude。可改按「複製提問文字並儲存」，到 Claude 對話取得答覆。';
-    case 'rate_limited': return 'Gemini 4 Hydrogen 目前達到速率或每日免費上限，請稍後再試（未自動切換其他模型）。可以先按「只儲存」。';
-    case 'region_blocked': return 'Gemini 4 Hydrogen 目前無法在此伺服器區域使用，請確認 Vercel 執行區域為美國 iad1（非香港 hkg1），並稍後再試（未自動切換其他模型）。';
+    case 'daily_limit': return 'OpenRouter 帳戶已達免費模型每日上限（未自動切換其他模型）。請明日再試，或在 OpenRouter 帳戶儲值以放寬每日免費額度；可以先按「只儲存」。';
+    case 'provider_busy': return 'NVIDIA 免費節點目前忙碌或暫時限流，請稍後再試（未自動切換其他模型）；若為純文字任務可按下方按鈕改用輕量備援模型重試，或先按「只儲存」。';
+    case 'rate_limited': return 'OpenRouter／NVIDIA 免費模型目前達到速率上限，請稍後再試（未自動切換其他模型）；若為純文字任務可按下方按鈕改用輕量備援模型重試，或先按「只儲存」。';
+    case 'insufficient_credits': return 'OpenRouter 帳戶額度或權限受限（HTTP 402），請檢查 OpenRouter 帳戶狀態（未自動切換其他模型）。';
+    case 'region_blocked': return '目前伺服器區域無法存取此模型，請確認 Vercel 執行區域為美國 iad1（未自動切換其他模型）。';
     case 'client_timeout': return '瀏覽器等待伺服器回應逾時，可能是網路不穩或請求處理過久，請稍後再試（未自動切換其他模型）；可以先按「只儲存」。';
-    case 'server_timeout': case 'timeout': return 'Gemini 4 Hydrogen 後端處理逾時，請稍後再試（未自動切換其他模型）；可以先按「只儲存」。';
-    case 'model_unavailable': return '目前設定的 Gemini 模型（gemini-4-hydrogen）暫時無法存取，請檢查設定或 API 權限（未自動切換其他模型）。';
+    case 'server_timeout': case 'timeout': return 'OpenRouter／NVIDIA 後端處理逾時，請稍後再試（未自動切換其他模型）；純文字任務可按下方按鈕改用輕量備援模型重試，或先按「只儲存」。';
+    case 'reasoning_exhausted': return '模型推理過程用盡了輸出上限而未產出正文（未自動切換其他模型）。請再試一次，或純文字任務可改用輕量備援模型重試。';
+    case 'model_unavailable': return '目前指定的 OpenRouter NVIDIA 免費模型暫時無法存取，請稍後再試（未自動切換其他模型）。';
+    case 'model_not_allowed': return '請求的模型不在允許的 NVIDIA 免費模型清單內，已被安全機制攔截。';
+    case 'image_not_supported': return '所選模型僅支援純文字，無法處理圖片；請改用主力視覺模型。';
     case 'image_rejected': case 'images_unavailable': return '相片無法讀取，請換一張 JPEG 或 PNG。';
     case 'session_expired': return '登入已過期，請重新登入後再試。';
     case 'no_pass': return '請先在上面輸入通行碼。';
     case 'empty': return 'AI 沒有回覆任何內容，未儲存，請再試一次。';
     case 'bad_pass': return '通行碼不正確，請檢查後再試。';
-    case 'not_configured': case 'server_key': return '網站的 AI 金鑰未設定好或已失效，請在 Vercel 檢查 GEMINI_API_KEY 和 APP_PASSCODE。';
+    case 'not_configured': case 'server_key': return '網站的 AI 金鑰未設定好或已失效，請在 Vercel 檢查 OPENROUTER_API_KEY 和 APP_PASSCODE。';
     case 'too_many_images': return '相片太多，一次最多 ' + S.maxImg + ' 張。';
     case 'refused': return 'AI 拒絕處理這個內容，請換一張相片或修改文字。';
     case 'prompt_too_large': return '文字太長，請縮短你的重述。';
     default: return '連線中斷，未能完成答覆，請再試一次。';
   }
 }
-function errKind(code){
+function errKind(code, status){
   switch (code) {
+    case 'daily_limit': return 'OpenRouter 帳戶每日上限';
+    case 'provider_busy': return status === 429 ? 'NVIDIA 節點忙碌 429' : status === 503 ? 'NVIDIA 節點忙碌 503' : 'NVIDIA 節點忙碌 429/503';
+    case 'rate_limited': return '限流 429';
+    case 'insufficient_credits': return 'OpenRouter 額度限制 402';
     case 'client_timeout': return '前端逾時';
     case 'server_timeout': case 'timeout': return '後端逾時';
-    case 'rate_limited': return 'Google 限流 429';
+    case 'reasoning_exhausted': return '推理耗盡預算（無正文）';
     case 'region_blocked': return '地區封鎖';
     case 'server_key': case 'not_configured': return '金鑰或設定錯誤';
     case 'model_unavailable': return '模型無法存取';
+    case 'model_not_allowed': return '模型遭安全清單攔截';
+    case 'image_not_supported': return '純文字模型不支援圖片';
     case 'refused': return '安全過濾拒答';
     case 'image_rejected': case 'images_unavailable': return '相片格式遭拒';
     case 'bad_pass': case 'no_pass': return '通行碼錯誤';
@@ -811,11 +837,11 @@ function fmtErrMsg(e){
   if (!S.web || code === 'no_pass') {
     return base + '（錯誤代碼：' + (code || ('script：' + String((e && e.message) || e).slice(0, 120))) + (e && e.detail ? '；' + e.detail : '') + '）';
   }
-  const model = (e && e.model) || S.model || 'gemini-4-hydrogen';
+  const model = (e && e.model) || S.model || 'nvidia/nemotron-3.5-super-vl:free';
   const httpText = (e && e.status) ? String(e.status) : '無回應';
   const secText = (e && typeof e.elapsedMs === 'number') ? (e.elapsedMs / 1000).toFixed(1) + ' 秒' : '未知';
   const detail = e && e.detail ? String(e.detail) : (!code && e && e.message ? String(e.message).slice(0, 120) : '');
-  return base + '［類型：' + errKind(code) + '｜模型：' + model + '｜HTTP：' + httpText + '｜耗時：' + secText + (detail ? '｜詳情：' + detail : '') + '］';
+  return base + '［類型：' + errKind(code, e && e.status) + '｜模型：' + model + '｜HTTP：' + httpText + '｜耗時：' + secText + (detail ? '｜詳情：' + detail : '') + '］';
 }
 function setBusy(v){ S.busy = v; $('stopBtn').hidden = !v; renderComposer(); }
 function draftRecord(mode, note){
@@ -834,6 +860,7 @@ async function saveEntry(rec, blobs){
 }
 function afterSave(rec, text){
   S.files = []; $('file').value = '';
+  hideRetry('retryWrap');
   if (rec.mode === 'A') { $('note').value = ''; store(DRAFT_KEY, ''); }
   if (rec.mode === 'B') $('screenBook').value = '';
   renderPreview();
@@ -842,21 +869,24 @@ function afterSave(rec, text){
   S.open[(cleanTitle(rec.bookTitle) || NOBOOK) + '|' + (rec.chapter || NOCHAP)] = true;
   say(text); setBusy(false); renderRecords();
 }
-async function submit(withAnswer){
+async function submit(withAnswer, overrideModel){
   if (S.busy || !S.db) return;
   const mode = curMode(), note = mode === 'A' ? $('note').value.trim() : '', screenBook = mode === 'B' ? $('screenBook').value.trim() : '';
   if (withAnswer) { if (!S.sample) return; const g = gate(); if (!g.ok) { say(g.msg); return; } }
   else if (!S.files.length && !note && !(mode === 'B' && S.web && screenBook)) { say(mode === 'B' && S.web ? '請先上載相片或填寫書名／作者。' : '請先上載相片或寫下重述。'); return; }
+  hideRetry('retryWrap');
   setBusy(true); say('');
   const blobs = await Promise.all(S.files.map(shrink));
   const rec = draftRecord(mode, note);
   if (screenBook) rec.bookTitle = cleanScreenTitle(screenBook);
+  const usedModel = overrideModel || S.model || 'nvidia/nemotron-3.5-super-vl:free';
+  const usedLabel = overrideModel && overrideModel === S.fastModel ? (S.fastModelName || S.fastModel) : (S.modelName || 'Nemotron 3.5 Super VL (free)');
   if (withAnswer) {
-    $('live').hidden = false; $('liveText').textContent = S.web ? ((S.modelName || 'Gemini 4 Hydrogen') + ' 思考中…串流輸出中，可隨時按「停止」取消。') : '思考中…通常需要十多秒至一分鐘。';
+    $('live').hidden = false; $('liveText').textContent = S.web ? (usedLabel + ' 思考中…串流輸出中，可隨時按「停止」取消。') : '思考中…通常需要十多秒至一分鐘。';
     S.ctl = new AbortController();
+    const imgs = S.maxImg > 0 ? blobs : [];
     try {
-      const imgs = S.maxImg > 0 ? blobs : [];
-      const opts = {signal: S.ctl.signal, search: S.web, mode, ...(screenBook ? {query: screenBook} : {}), onText: ({text}) => { $('liveText').textContent = text; }};
+      const opts = {signal: S.ctl.signal, search: S.web, mode, ...(screenBook ? {query: screenBook} : {}), ...(overrideModel ? {model: overrideModel} : {}), onText: ({text}) => { $('liveText').textContent = text; }};
       if (imgs.length) opts.images = imgs;
       const r = await S.sample(buildPrompt(mode, ctx(), note, imgs.length), opts);
       const p = parseAnswer(r.text);
@@ -866,6 +896,7 @@ async function submit(withAnswer){
       const kept = e && e.text ? e.text : '';
       $('liveText').textContent = kept; $('live').hidden = !kept;
       say(e && e.code === 'cancelled' ? '已停止，未儲存。' : fmtErrMsg(e));
+      if (canRetryFast(e, usedModel, imgs.length)) showRetry('retryWrap', 'retryFastBtn', () => submit(true, S.fastModel));
       setBusy(false); return;
     }
   }
@@ -1109,7 +1140,7 @@ function digestPrompt(bk, kinds, extra){
     '原料只限下面「我的閱讀記錄」：我的重述，以及答覆中屬於作者原文或核對結果的部分。記錄沒有覆蓋的章節、人物或情節，不要補；全書整理只代表我已讀的部分。若記錄只有篩書（封面／目錄），就按篩書答覆的核心主張、核心概念和推導整理。不要編造引文、頁碼、數據或情節；你自己的推論在句末標「（推論）」。切勿帶入任何方括號來源標籤。',
     goal ? '我當前要解決的問題：' + goal : '',
     '',
-    '輸出規則：只用下列行格式，每行一項，不要開場白、總結、Markdown 符號或其他文字。',
+    '輸出規則：只用下列行格式，每行一項，不要使用 JSON、程式碼區塊（```）、開場白、總結、Markdown 符號或其他文字。',
     '可用的行：「題：」「節：名稱｜說明」「點：」「連：甲 → 乙｜關係」「句：句子｜出處」「做：行動｜完成標準」「上：」「下：文字｜對應」。「點」「做」屬於它上面最近的「節」。',
     one ? '這次的內容：' + d[3]
       : '每個版式必須先單獨一行只寫「===版式：/代號===」（該行不可寫其他內容），下一行才開始寫該版式的「題：」與內容。各版式的代號與內容要求：\n' +
@@ -1119,14 +1150,20 @@ function digestPrompt(bk, kinds, extra){
     '我的閱讀記錄（共 ' + m.count + ' 條，按時間先後）：',
     m.text].filter(x => x !== '').join('\n');
 }
+function cleanDigestRaw(raw){
+  return String(raw || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/^\s*```[^\n]*$/gm, '');
+}
 function splitDigests(raw){
   const map = {}; let cur = '', buf = [];
-  for (const line of String(raw || '').split('\n')) {
-    const h = /^[\s=#*>【\[]*版式\s*[:：]\s*\/?([a-z]+)[\s=*】\]]*(.*)$/i.exec(line), k = h && h[1].toLowerCase();
+  for (const line of cleanDigestRaw(raw).split('\n')) {
+    const h = /^(?:[\s=#*>【\[]*版式\s*[:：]\s*\/?([a-z]+)[\s=*】\]]*(.*)|[\s=#*>【\[]+\/([a-z]+)[\s=*】\]]*(.*))$/i.exec(line);
+    const k = h && (h[1] || h[3] || '').toLowerCase();
     if (k && DGK[k]) {
       if (cur) map[cur] = buf.join('\n');
       cur = k; buf = [];
-      const rest = (h[2] || '').replace(/^[（(][^）)]*[）)]\s*/, '').trim();
+      const rest = (h[2] || h[4] || '').replace(/^[（(][^）)]*[）)]\s*/, '').trim();
       if (/^(題|標題|節|點|連|句|做|上|下)\s*[:：]/.test(rest)) buf.push(rest);
     } else if (cur) buf.push(line);
   }
@@ -1160,7 +1197,7 @@ async function genAllDigests(bk, extra){
   const gapLabel = gapMs >= 1000 ? Math.round(gapMs / 1000) + ' 秒' : gapMs + ' 毫秒';
   const show = t => msgTo('dgAllSay', t);
   const fmtErr = fmtErrMsg;
-  const fatal = e => ['bad_pass', 'no_pass', 'not_configured', 'server_key', 'rate_limited', 'region_blocked', 'model_unavailable'].includes(e && e.code);
+  const fatal = e => ['bad_pass', 'no_pass', 'not_configured', 'server_key', 'daily_limit', 'provider_busy', 'rate_limited', 'insufficient_credits', 'region_blocked', 'model_unavailable', 'model_not_allowed'].includes(e && e.code);
   S.digBusy = bk + '|*'; S.dgCtl = ctl; renderRecords(); renderComposer();
   let err = '', stopFatal = false;
   try {
@@ -1221,7 +1258,7 @@ function parseDigest(raw, kind){
     if (!g) group('', '', false); g.items.push(v);
   };
   const stdSec = new Set(SECTIONS);
-  for (const rawLine of String(raw || '').split('\n')) {
+  for (const rawLine of cleanDigestRaw(raw).split('\n')) {
     if (/^\s*\[書籍事實與核心概念閘門\]/.test(rawLine)) continue;
     const cleanedRaw = rawLine.replace(GATE_TAG_RE, '');
     const bullet = /^\s*(?:[-*•・●]|\d+[.、)）])\s+/.test(cleanedRaw), head = /^\s*#{1,4}\s|^\s*【[^】]+】\s*$/.test(cleanedRaw);
@@ -1774,7 +1811,7 @@ function digestSlide(bk, kind, st){
     } catch (e) { st.err = fmtErrMsg(e); }
     S.digBusy = null; renderRecords();
   };
-  if (busy) { const p = el('p', 'answer dg-live', st.live || (S.web ? (S.modelName || 'Gemini 4 Hydrogen') + ' 整理中…串流輸出中。' : '整理中…通常需要半分鐘至兩分鐘。')); sl.append(p); return sl; }
+  if (busy) { const p = el('p', 'answer dg-live', st.live || (S.web ? (S.fastModelName || S.fastModel || 'Nemotron 3.5 Lightning (free)') + ' 整理中…串流輸出中。' : '整理中…通常需要半分鐘至兩分鐘。')); sl.append(p); return sl; }
   if (st.err && st.kind === kind) {
     sl.append(el('p', 'msg dg-err', st.err));
     if (st.bad) { const dd = el('details', 'opt'); dd.append(el('summary', null, '看 AI 的原文'), el('p', 'answer', st.bad)); sl.append(dd); }
@@ -1831,7 +1868,7 @@ function renderDigests(){
   if (card.hidden) { $('dgStale').hidden = true; return; }
   if (!books.includes(S.dgBook)) S.dgBook = books.find(b => b !== NOBOOK) || books[0];
   if (S.dgConfirm && S.dgConfirm !== S.dgBook) { clearTimeout(S.dgConfirmT); S.dgConfirm = ''; }
-  bar.textContent = ''; bar.hidden = books.length < 2;
+  bar.replaceChildren(); bar.hidden = books.length < 2;
   for (const b of books) {
     const c = el('button', 'dg-book' + (b === S.dgBook ? ' on' : ''), b); c.type = 'button';
     c.setAttribute('aria-pressed', b === S.dgBook ? 'true' : 'false');
@@ -2341,7 +2378,7 @@ function route(){
   }
 }
 function renderAll(){ renderComposer(); renderRecords(); renderCards(); renderPractice(); }
-/* ---------- web answers: same-site /api/ask (Vercel: single-engine Gemini 4 Hydrogen), used only outside Claude ---------- */
+/* ---------- web answers: same-site /api/ask (Vercel: OpenRouter NVIDIA free-only), used only outside Claude ---------- */
 const PASS_KEY = 'reading-log:api-pass';
 function remoteSample(max){
   const ask = async (prompt, opts = {}) => {
@@ -2353,8 +2390,8 @@ function remoteSample(max){
       const u = await blobToDataUrl(b), i = u.indexOf(',');
       images.push({type: (b.type || 'image/jpeg'), data: u.slice(i + 1)});
     }
-    const fallbackModel = S.model || 'gemini-4-hydrogen';
-    const timeoutMs = typeof S.fetchTimeoutMs === 'number' ? S.fetchTimeoutMs : 125000;
+    const fallbackModel = opts.model || (opts.light && !images.length ? (S.fastModel || 'nvidia/nemotron-3.5-lightning:free') : (S.model || 'nvidia/nemotron-3.5-super-vl:free'));
+    const timeoutMs = typeof S.fetchTimeoutMs === 'number' ? S.fetchTimeoutMs : 185000;
     const startedAt = Date.now();
     const reqCtl = new AbortController();
     let clientTimedOut = false;
@@ -2371,7 +2408,7 @@ function remoteSample(max){
         r = await fetch('api/ask', {
           method: 'POST',
           headers: {'content-type': 'application/json'},
-          body: JSON.stringify({prompt, images, pass, search: !!opts.search, light: !!opts.light, ...(opts.mode ? {mode: opts.mode} : {}), ...(opts.query ? {query: String(opts.query)} : {})}),
+          body: JSON.stringify({prompt, images, pass, search: !!opts.search, light: !!opts.light, ...(opts.mode ? {mode: opts.mode} : {}), ...(opts.query ? {query: String(opts.query)} : {}), ...(opts.model ? {model: String(opts.model)} : {})}),
           signal: reqCtl.signal
         });
       } catch (e) {
@@ -2383,7 +2420,7 @@ function remoteSample(max){
       if (!r.ok) {
         let j = {};
         try { j = (await r.json()) || {}; } catch (e) {}
-        const c = j.error || (r.status === 504 || r.status === 408 ? 'server_timeout' : r.status === 429 ? 'rate_limited' : 'upstream');
+        const c = j.error || (r.status === 504 || r.status === 408 ? 'server_timeout' : (r.status === 429 || r.status === 503) ? 'provider_busy' : r.status === 402 ? 'insufficient_credits' : 'upstream');
         if (c === 'bad_pass') store(PASS_KEY, '');
         throw {
           code: c,
@@ -2468,7 +2505,7 @@ function recsPrompt(){
 function renderRecs(){
   const r = readRecs();
   $('recsText').textContent = r ? r.text : '未有推介。輸入通行碼後按「更新推介」。';
-  const ul = $('recsSrc'); ul.textContent = '';
+  const ul = $('recsSrc'); ul.replaceChildren();
   const src = r && Array.isArray(r.sources) ? r.sources : [];
   for (const x of src) {
     if (!x || !/^https?:\/\//.test(x.uri || '')) continue;
@@ -2478,21 +2515,24 @@ function renderRecs(){
   ul.hidden = !ul.childNodes.length;
   if (r && !S.recsBusy) msgTo('recsSay', '更新於 ' + fmt(r.at) + (r.model ? ' · 模型：' + r.model : '') + (ul.hidden ? '' : '。來源：'));
 }
-async function loadRecs(auto){
+async function loadRecs(auto, overrideModel){
   if (!S.web || S.recsBusy) return;
   if (auto) {
     const r = readRecs(), tried = +load(RECS_TRY_KEY) || 0;
     if ((r && Date.now() - r.at < WEEK) || !$('pass').value.trim() || Date.now() - tried < 12 * 36e5) return;
   }
+  hideRetry('recsRetryWrap');
   store(RECS_TRY_KEY, String(Date.now()));
   S.recsBusy = true; $('recsBtn').disabled = true; msgTo('recsSay', '搜尋新書中…通常需要半分鐘至兩分鐘。');
+  const usedModel = overrideModel || S.model || 'nvidia/nemotron-3.5-super-vl:free';
   try {
-    const r = await S.sample(recsPrompt(), {search: true, onText: ({text}) => { $('recsText').textContent = text; }});
+    const r = await S.sample(recsPrompt(), {search: true, ...(overrideModel ? {model: overrideModel} : {}), onText: ({text}) => { $('recsText').textContent = text; }});
     store(RECS_KEY, JSON.stringify({at: Date.now(), text: r.text, sources: r.sources || [], ...(r.model ? {model: r.model} : {})}));
     S.recsBusy = false; renderRecs();
   } catch (e) {
     S.recsBusy = false; renderRecs();
     msgTo('recsSay', '未能更新推介：' + fmtErrMsg(e));
+    if (canRetryFast(e, usedModel, 0)) showRetry('recsRetryWrap', 'recsRetryFastBtn', () => loadRecs(false, S.fastModel));
   }
   $('recsBtn').disabled = false;
 }
@@ -2505,18 +2545,24 @@ async function detectApi(){
     return c && c.app === '睇書記錄' && c.configured ? c : null;
   } catch (e) { return null; }
 }
-const ENGINE = {gemini: 'Gemini', none: '事實閘門短路'};
+const ENGINE = {openrouter: 'OpenRouter', none: '事實閘門短路'};
 function renderWhere(inClaude, web){
-  const p = $('whereAmI'), a = el('a', 'link'); p.textContent = '';
+  const p = $('whereAmI'), a = el('a', 'link');
   a.target = '_blank'; a.rel = 'noopener';
   if (web) {
-    const label = web.modelName || web.model || 'Gemini 4 Hydrogen';
+    const label = web.modelName || web.model || 'Nemotron 3.5 Super VL (free)';
+    const fastLabel = web.fastModelName || web.fastModel || 'Nemotron 3.5 Lightning (free)';
     a.href = CLAUDE_URL; a.textContent = '打開 Claude 版';
-    p.append('你正在用網頁版：上載後經本網站取得 AI 答覆（Google Gemini：' + label + '，單一引擎不自動降級），記錄只存在這部裝置的瀏覽器。');
+    p.replaceChildren('你正在用網頁版：上載後經本網站取得 AI 答覆（OpenRouter NVIDIA 免費引擎：主力 ' + label + '／純文字批次 ' + fastLabel + '，不自動偷換模型），記錄只存在這部裝置的瀏覽器。', ' ', a);
   }
-  else if (inClaude) { a.href = PAGES_URL; a.textContent = '打開 GitHub 版（備用）'; p.append('你正在用 Claude 版：上載後自動答覆，記錄跟你的 Claude 帳戶。'); }
-  else { a.href = CLAUDE_URL; a.textContent = '打開 Claude 版'; p.append('你正在用 GitHub 版：記錄只存在這部裝置的瀏覽器，答覆要複製到 Claude 取得。'); }
-  p.append(' ', a);
+  else if (inClaude) {
+    a.href = PAGES_URL; a.textContent = '打開 GitHub 版（備用）';
+    p.replaceChildren('你正在用 Claude 版：上載後自動答覆，記錄跟你的 Claude 帳戶。', ' ', a);
+  }
+  else {
+    a.href = CLAUDE_URL; a.textContent = '打開 Claude 版';
+    p.replaceChildren('你正在用 GitHub 版：記錄只存在這部裝置的瀏覽器，答覆要複製到 Claude 取得。', ' ', a);
+  }
 }
 async function start(){
   const inClaude = !!(window.claude && window.claude.use);
@@ -2525,11 +2571,13 @@ async function start(){
   const [db, claudeSample, assets, downloads, api] = await Promise.all([use('db'), use('sample'), use('assets'), use('downloads'), inClaude ? null : detectApi()]);
   const sample = claudeSample || (api ? remoteSample(Math.max(1, Math.min(api.maxImages || 4, 4))) : null);
   if (api) {
-    S.model = api.model || 'gemini-4-hydrogen';
-    S.modelName = api.modelName || 'Gemini 4 Hydrogen';
+    S.model = api.model || 'nvidia/nemotron-3.5-super-vl:free';
+    S.modelName = api.modelName || 'NVIDIA: Nemotron 3.5 Super VL (free)';
+    S.fastModel = api.fastModel || 'nvidia/nemotron-3.5-lightning:free';
+    S.fastModelName = api.fastModelName || 'NVIDIA: Nemotron 3.5 Lightning (free)';
     S.digestBatchSize = Math.max(1, Math.min(10, Number(api.digestBatchSize) || 4));
     S.digestGapMs = Math.max(0, Number(api.digestGapMs ?? 4000));
-    S.fetchTimeoutMs = Math.max(0, Number(api.fetchTimeoutMs ?? 125000));
+    S.fetchTimeoutMs = Math.max(0, Number(api.fetchTimeoutMs ?? 185000));
     $('passWrap').hidden = false; $('pass').value = load(PASS_KEY); renderWhere(false, api);
   }
   S.web = !!api && !claudeSample;
