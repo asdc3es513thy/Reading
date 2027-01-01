@@ -64,6 +64,15 @@ label.f>*{color:var(--ink);font-size:1rem}
 .seg span{flex:1;text-align:center;padding:9px 8px;border-radius:8px;background:var(--btn);font-weight:600;font-size:.92rem;cursor:pointer}
 .seg input:checked+span{background:var(--accent);color:var(--accent-ink);text-shadow:none}
 .seg input:focus-visible+span{outline:2px solid var(--accent);outline-offset:2px}
+.sr-only{position:absolute;clip-path:inset(50%);overflow:hidden;width:1px;height:1px;margin:-1px;padding:0;border:0;white-space:nowrap}
+.composer-actions{align-items:center}
+.seg-mini{display:inline-flex;gap:4px;border:1px solid var(--line);border-radius:10px;padding:3px;margin:0;background:var(--veil)}
+.seg-mini label{display:inline-flex;position:relative;margin:0}
+.seg-mini input{position:absolute;clip-path:inset(50%);overflow:hidden;width:1px;height:1px;margin:-1px;padding:0;border:0}
+.seg-mini span{display:inline-flex;align-items:center;justify-content:center;min-height:38px;padding:5px 10px;border-radius:7px;font-size:.84rem;font-weight:600;color:var(--muted);cursor:pointer;white-space:nowrap}
+.seg-mini input:checked+span{background:var(--accent);color:var(--accent-ink);text-shadow:none}
+.seg-mini input:focus-visible+span{outline:2px solid var(--accent);outline-offset:2px}
+.seg-mini input:disabled+span{opacity:.5;cursor:not-allowed}
 .field{display:flex;flex-direction:column;gap:4px}
 .field>label{font-size:.85rem;color:var(--muted)}
 label.pick{display:flex;align-items:center;justify-content:center;gap:8px;border:1.5px dashed var(--accent);border-radius:var(--r);
@@ -78,6 +87,7 @@ details.opt>label{margin-top:8px}
 .check{display:flex;gap:8px;align-items:center;font-size:.92rem}
 .check input{width:18px;height:18px;flex:none}
 .live{display:flex;flex-direction:column;gap:8px}
+.live-meta{font-variant-numeric:tabular-nums;padding:6px 10px;border-radius:8px;background:rgba(255,255,255,.05);color:var(--accent)}
 .answer{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.95rem;margin:0}
 .tag{display:inline-block;padding:1px 9px;border-radius:999px;background:var(--soft);color:var(--accent);font-size:.78rem;font-weight:600;text-shadow:none}
 .tag.warn{background:var(--warn-soft);color:var(--danger)}
@@ -215,14 +225,20 @@ details.an-sec:not([open])::details-content{block-size:0}
       <label class="f" id="passWrap" hidden>通行碼（Vercel 設定的 APP_PASSCODE，只存在這部裝置）<input type="password" id="pass" autocomplete="off" maxlength="200"></label>
       <label class="check"><input type="checkbox" id="calm"><span id="calmLabel">這次閱讀前有入定</span></label>
       <p class="msg" id="gateMsg" hidden></p>
-      <div class="row">
+      <div class="row composer-actions">
         <button class="primary" id="askBtn" type="submit">核對我的重述</button>
+        <fieldset class="seg-mini" id="thinkWrap" hidden>
+          <legend class="sr-only">思考檔位</legend>
+          <label><input type="radio" name="thinkingLevel" value="medium" id="thinkMedium" checked><span>medium（深度）</span></label>
+          <label><input type="radio" name="thinkingLevel" value="low" id="thinkLow"><span>low（極速）</span></label>
+        </fieldset>
         <button class="primary" id="copyBtn" type="button" hidden>複製提問文字並儲存</button>
         <button type="button" id="saveOnlyBtn">只儲存</button>
       </div>
       <p class="msg" id="say" hidden aria-live="polite"></p>
       <div class="live" id="live" hidden>
         <div class="row between"><h3>答覆</h3><button type="button" id="stopBtn" class="small">停止</button></div>
+        <p id="liveMeta" class="msg live-meta" hidden aria-live="polite"></p>
         <p id="liveText" class="answer"></p>
       </div>
     </form>
@@ -491,7 +507,7 @@ details.an-sec:not([open])::details-content{block-size:0}
   <footer class="foot">
     <p class="msg" id="whereAmI"></p>
     <p class="msg" id="apiStatus" hidden aria-live="polite"></p>
-    <p class="msg">版本 2027-01-01 · cf25c43 · 原始檔：<a class="link" href="https://github.com/asdc3es513thy/Reading" target="_blank" rel="noopener">GitHub Reading</a></p>
+    <p class="msg">版本 2027-01-01 · 9b44721 · 原始檔：<a class="link" href="https://github.com/asdc3es513thy/Reading" target="_blank" rel="noopener">GitHub Reading</a></p>
   </footer>
 </div>
 
@@ -501,7 +517,7 @@ details.an-sec:not([open])::details-content{block-size:0}
 const $ = id => document.getElementById(id);
 const NOCHAP = '未分章', NOBOOK = '未分類';
 const DAY = 864e5, IV = [1, 3, 7, 21, 60], WIP = 3, MIN_NOTE = 20, MIN_GROUP = 15, FLIP_MS = 3 * 36e5;
-const CLAUDE_URL = 'https://claude.ai/artifact/BpatGZuPqyWHMYNGSt6ksF', PAGES_URL = 'https://asdc3es513thy.github.io/Reading/';
+const CLAUDE_URL = 'https://claude.ai/artifact/BpatGZuPqyWHMYNGSt6ksF', PAGES_URL = 'https://asdc3es513thy.github.io/Reading/', VERCEL_URL = 'https://reading-dusky.vercel.app/';
 const DRAFT_KEY = 'reading-log:draft-note';
 const S = {entries: [], cards: [], sessions: [], flip: null, db: null, sample: null, assets: null, downloads: null, local: false,
   maxImg: 0, files: [], prevUrls: [], busy: false, ctl: null, open: {}, le: false, lc: false, ls: false,
@@ -750,7 +766,7 @@ function buildPrompt(mode, c, note, nImg){
       nImg ? '附圖共 ' + nImg + ' 張（書封、目錄、封底或內頁）。' : '這次沒有附圖。',
       '',
       c.web
-        ? '事實與防幻覺閘門：網頁版由後端獨立檢索提供證據包（你處於純推理階段，不可假裝自行上網搜尋）。凡屬原書內容必須依據附圖或系統證據包，以來源標籤 [已檢索確認] 或 [讀者貼入原文] 標註；若可清楚辨識該書且你對全書實際內容具高／中把握度（或附圖／證據包已含目錄、封底或內容摘要），請完整輸出區塊 1 至區塊 3；若僅有模糊圖片或冷門／新書導致你對書中實際內容把握度不足（「低」），必須將辨識把握度標為「低」，立刻標示「資訊不足／無法確認：無法確認全書內容，建議補拍目錄頁、封底簡介或貼上段落再分析」並標 [未驗證—缺來源]，立刻停止硬編內容，嚴禁杜撰章節、作者觀點、「書中重點」或「6 個核心概念」。'
+        ? '事實與防幻覺閘門：直連模型分析（單次請求，不額外發起外部網頁檢索，不可假裝上網搜尋）。附圖明確可見文字標 [讀者貼入原文]；若可清楚辨識該書且你對全書實際內容具高／中把握度（或附圖已提供目錄、封底或內容摘要），請完整輸出區塊 1 至區塊 3；若僅有模糊圖片或冷門／新書導致你對書中實際內容把握度不足（「低」），必須將辨識把握度標為「低」，立刻標示「資訊不足／無法確認：無法確認全書內容，建議補拍目錄頁、封底簡介或貼上段落再分析」並標 [未驗證—缺來源]，立刻停止硬編內容，嚴禁杜撰章節、作者觀點、「書中重點」或「6 個核心概念」。'
         : '事實與防幻覺閘門：你不能上網，不要假裝查過。附圖明確可見文字標 [讀者貼入原文]；若可清楚辨識該書且你對全書實際內容具高／中把握度（或附圖已提供目錄、封底或正文），請完整輸出區塊 1 至區塊 3；若僅有模糊圖片或冷門／新書導致你對書中實際內容把握度不足（「低」），必須將辨識把握度標為「低」，立刻標示「資訊不足／無法確認：無法確認全書內容，建議補拍目錄頁、封底簡介或貼上段落再分析」並標 [未驗證—缺來源]，立刻停止硬編內容，嚴禁杜撰章節、作者觀點、「書中重點」或「6 個核心概念」。',
       '',
       '格式要求：繁體中文純文字，不用 Markdown 符號（不用 #、*）；除以下三個固定區塊標題外，內文嚴禁使用任何【…】符號（標籤只用 […] 或「…」）。不要開場白、總結或免責段落；同一個意思不要重複。',
@@ -860,6 +876,8 @@ function conceptsOf(t){
 
 /* ---------- composer ---------- */
 const curMode = () => document.querySelector('input[name="mode"]:checked').value === 'B' ? 'B' : 'A';
+const curThinking = () => ($('thinkLow') && $('thinkLow').checked) ? 'low' : 'medium';
+const activeThinking = () => S.apiReady ? curThinking() : (S.thinkingLevel || '');
 const imgCap = () => Math.max(1, Math.min(S.maxImg || 3, 3));
 function flipNow(){ const f = S.flip; return f && f.at && Date.now() - f.at < FLIP_MS ? f : null; }
 function gate(){
@@ -876,10 +894,14 @@ function renderComposer(){
   const mode = curMode(), n = plain($('note').value).length, sb = plain($('screenBook').value).length, g = gate(), fl = flipNow(), cap = imgCap();
   $('noteWrap').hidden = mode === 'B';
   $('screenBookWrap').hidden = mode !== 'B';
+  if ($('thinkWrap')) {
+    $('thinkWrap').hidden = !S.web;
+    $('thinkMedium').disabled = $('thinkLow').disabled = S.busy;
+  }
   $('modeHint').textContent = mode === 'A'
     ? '先合上書寫重述，再影這一頁。只做核對：你覆蓋了、遺漏了、講錯了哪些要點。'
     : (S.web
-      ? '上載 1–3 張書籍相片（書封、目錄、封底或內頁皆可）或輸入書名／作者，一次輸出「原書視角」「以我角度（五步閱讀管線）」「蘇格拉底式提問（2 條）」。'
+      ? '上載 1–3 張書籍相片（書封、目錄、封底或內頁皆可；自動壓縮至長邊 1280px JPEG 0.8）或輸入書名／作者，單次直連 Gemini 串流輸出三大區塊。預設 medium（深度），可手動切換 low（極速）。'
       : '上載 1–3 張書籍相片（書封、目錄、封底或內頁皆可），一次產生「原書視角」「以我角度（五步閱讀管線）」「蘇格拉底式提問（2 條）」提問文字。');
   $('noteCount').textContent = '已寫 ' + n + ' 字（最少 ' + MIN_NOTE + ' 字）';
   $('pickText').textContent = S.files.length
@@ -916,6 +938,13 @@ $('file').onchange = () => {
   renderPreview(); renderComposer();
 };
 for (const r of document.querySelectorAll('input[name="mode"]')) r.onchange = renderComposer;
+for (const r of document.querySelectorAll('input[name="thinkingLevel"]')) r.onchange = () => {
+  renderComposer();
+  if (S.web && S.apiReady) {
+    renderWhere(false, {model: S.model || 'gemini-4-hydrogen', modelName: S.modelName || 'Gemini 4 Hydrogen', thinkingLevel: curThinking()});
+    if (!S.lastReq) renderApiStatus();
+  }
+};
 $('note').oninput = () => { store(DRAFT_KEY, $('note').value); renderComposer(); };
 $('screenBook').oninput = renderComposer;
 $('calm').onchange = () => { S.calmTouched = true; };
@@ -923,14 +952,14 @@ $('goal').onchange = () => { S.goalLoaded = true; if (S.db) S.db.doc('practice/g
 $('goal').onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); $('goal').blur(); } };
 $('screenBook').onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); $('screenBook').blur(); } };
 async function shrink(file){
-  const MAX = 1600, Q = 0.82;
+  const MAX = 1280, Q = 0.8;
   const drawToBlob = (img, w, h) => {
     const s = Math.min(1, MAX / Math.max(w, h));
     const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w * s)); c.height = Math.max(1, Math.round(h * s));
     c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
     return new Promise(r => c.toBlob(r, 'image/jpeg', Q));
   };
-  const keepSmall = (w, h) => Math.max(w, h) <= MAX && file.size <= 150 * 1024 && (file.type === 'image/jpeg' || file.type === 'image/png' || file.type === 'image/webp');
+  const keepSmall = (w, h) => Math.max(w, h) <= MAX && ((file.type === 'image/jpeg' && file.size <= 120 * 1024) || ((file.type === 'image/png' || file.type === 'image/webp') && file.size <= 40 * 1024));
   let bmp = null;
   try {
     bmp = await createImageBitmap(file, {imageOrientation: 'from-image'});
@@ -957,15 +986,18 @@ function fmtModelTag(model, level){
   const lv = String(level || '').trim().toLowerCase();
   return lv && !m.includes('(' + lv + ')') ? m + ' (' + lv + ')' : m;
 }
-function errCopy(code){
+function fmtSec(ms){ return typeof ms === 'number' && isFinite(ms) ? (Math.max(0, ms) / 1000).toFixed(1) + ' 秒' : '未知'; }
+function fmtTtft(ms, pending){ return typeof ms === 'number' && isFinite(ms) ? (Math.max(0, ms) / 1000).toFixed(1) + ' 秒' : (pending ? '等待首字' : '未產出首字'); }
+function errCopy(code, level){
+  const manualLowHint = (S.web && String(level || '').toLowerCase() === 'medium') ? '，或手動切換至「low（極速）」後重試（未自動降檔或切換其他模型）' : '（未自動降檔或切換其他模型）';
   switch (code) {
     case 'not_granted': case 'sampling_disabled': case 'not_declared': case 'capability_disabled': case 'capability_removed':
       if (!S.web) { $('askBtn').hidden = true; $('copyBtn').hidden = false; }
       return '這個頁面未獲准使用 Claude。可改按「複製提問文字並儲存」，到 Claude 對話取得答覆。';
     case 'rate_limited': return '目前觸發 Gemini 免費每分鐘／每日上限，請稍後再試（未自動切換其他模型）；可以先按「只儲存」。';
     case 'region_blocked': return '目前伺服器區域無法存取 Gemini API，請確認 Vercel 執行區域為美國 iad1（未自動切換其他模型）。';
-    case 'client_timeout': return '瀏覽器等待伺服器回應逾時，可能是網路不穩或請求處理過久，請稍後再試（未自動切換其他模型）；可以先按「只儲存」。';
-    case 'server_timeout': case 'timeout': return 'Gemini 4 Hydrogen 後端處理逾時，請稍後再試（未自動切換其他模型）；可以先按「只儲存」。';
+    case 'client_timeout': return '瀏覽器等待伺服器回應逾時，可能是網路不穩或請求處理過久，請稍後再試' + manualLowHint + '；可以先按「只儲存」。';
+    case 'server_timeout': case 'timeout': return 'Gemini 4 Hydrogen 後端處理逾時，請稍後再試' + manualLowHint + '；可以先按「只儲存」。';
     case 'model_unavailable': return '目前無法存取 Gemini 4 Hydrogen 模型，請稍後再試（未自動切換其他模型）。';
     case 'model_not_allowed': return '請求的模型不在允許清單內，已被安全機制攔截。';
     case 'image_rejected': case 'images_unavailable': return '相片無法讀取，請換一張 JPEG 或 PNG。';
@@ -1000,15 +1032,17 @@ function errKind(code){
 }
 function fmtErrMsg(e){
   const code = e && e.code;
-  const base = errCopy(code);
+  const lv = (e && e.thinkingLevel) || S.thinkingLevel || '';
+  const base = errCopy(code, lv);
   if (!S.web || code === 'no_pass') {
     return base + '（錯誤代碼：' + (code || ('script：' + String((e && e.message) || e).slice(0, 120))) + (e && e.detail ? '；' + e.detail : '') + '）';
   }
-  const model = fmtModelTag((e && e.model) || S.model || 'gemini-4-hydrogen', (e && e.thinkingLevel) || S.thinkingLevel || '');
+  const model = fmtModelTag((e && e.model) || S.model || 'gemini-4-hydrogen', lv);
   const httpText = (e && e.status) ? String(e.status) : '無回應';
-  const secText = (e && typeof e.elapsedMs === 'number') ? (e.elapsedMs / 1000).toFixed(1) + ' 秒' : '未知';
+  const ttftText = fmtTtft(e && e.ttftMs, false);
+  const secText = fmtSec(e && e.elapsedMs);
   const detail = e && e.detail ? String(e.detail) : (!code && e && e.message ? String(e.message).slice(0, 120) : '');
-  return base + '［類型：' + errKind(code) + '｜模型：' + model + '｜HTTP：' + httpText + '｜耗時：' + secText + (detail ? '｜詳情：' + detail : '') + '］';
+  return base + '［類型：' + errKind(code) + '｜模型：' + model + '｜HTTP：' + httpText + '｜首字耗時 (TTFT)：' + ttftText + '｜總耗時：' + secText + (detail ? '｜詳情：' + detail : '') + '］';
 }
 function setBusy(v){ S.busy = v; $('stopBtn').hidden = !v; renderComposer(); }
 function draftRecord(mode, note){
@@ -1032,6 +1066,7 @@ function afterSave(rec, text){
   renderPreview();
   const fl = flipNow(); S.calmTouched = false; $('calm').checked = !!fl && fl.result === 'calm';
   $('live').hidden = true; $('liveText').textContent = '';
+  if ($('liveMeta')) { $('liveMeta').hidden = true; $('liveMeta').textContent = ''; }
   S.open[(cleanTitle(rec.bookTitle) || NOBOOK) + '|' + (rec.chapter || NOCHAP)] = true;
   say(text); setBusy(false); renderRecords();
 }
@@ -1044,13 +1079,31 @@ async function submit(withAnswer){
   const blobs = await Promise.all(S.files.map(shrink));
   const rec = draftRecord(mode, note);
   if (screenBook) rec.bookTitle = cleanScreenTitle(screenBook);
-  const usedLabel = fmtModelTag(S.model || 'gemini-4-hydrogen', S.thinkingLevel || '');
+  const chosenLevel = S.web ? curThinking() : '';
+  const usedLabel = fmtModelTag(S.model || 'gemini-4-hydrogen', S.web ? activeThinking() : '');
   if (withAnswer) {
-    $('live').hidden = false; $('liveText').textContent = S.web ? (usedLabel + ' 思考中…串流輸出中，可隨時按「停止」取消。') : '思考中…通常需要十多秒至一分鐘。';
+    $('live').hidden = false;
+    $('liveText').textContent = S.web ? (usedLabel + ' 思考中…SSE 串流輸出中，可隨時按「停止」取消。') : '思考中…通常需要十多秒至一分鐘。';
+    const showLiveMeta = info => {
+      if (!S.web || !$('liveMeta')) return;
+      $('liveMeta').hidden = false;
+      const tag = fmtModelTag(info.model || S.model || 'gemini-4-hydrogen', info.thinkingLevel || '');
+      const httpText = info.status ? String(info.status) : '連線中';
+      $('liveMeta').textContent = '模型：' + tag + '｜首字耗時 (TTFT)：' + fmtTtft(info.ttftMs, true) + '｜總耗時：' + fmtSec(info.elapsedMs) + '｜HTTP：' + httpText;
+    };
+    if (S.web) showLiveMeta({model: S.model || 'gemini-4-hydrogen', thinkingLevel: activeThinking(), status: 0, ttftMs: null, elapsedMs: 0});
     S.ctl = new AbortController();
     const imgs = S.maxImg > 0 ? blobs : [];
     try {
-      const opts = {signal: S.ctl.signal, search: S.web, mode, ...(screenBook ? {query: screenBook} : {}), onText: ({text}) => { $('liveText').textContent = text; }};
+      const opts = {
+        signal: S.ctl.signal,
+        search: S.web && mode !== 'B',
+        mode,
+        ...(S.web ? {thinkingLevel: chosenLevel} : {}),
+        ...(screenBook ? {query: screenBook} : {}),
+        onProgress: showLiveMeta,
+        onText: ({text}) => { $('liveText').textContent = text; }
+      };
       if (imgs.length) opts.images = imgs;
       const r = await S.sample(buildPrompt(mode, ctx(), note, imgs.length), opts);
       const p = parseAnswer(r.text);
@@ -1059,6 +1112,7 @@ async function submit(withAnswer){
     } catch (e) {
       const kept = e && e.text ? e.text : '';
       $('liveText').textContent = kept; $('live').hidden = !kept;
+      if ($('liveMeta')) { $('liveMeta').hidden = true; $('liveMeta').textContent = ''; }
       say(e && e.code === 'cancelled' ? '已停止，未儲存。' : fmtErrMsg(e));
       setBusy(false); return;
     }
@@ -2631,11 +2685,14 @@ function remoteSample(max){
       images.push({type: (b.type || 'image/jpeg'), data: u.slice(i + 1)});
     }
     const fallbackModel = S.model || 'gemini-4-hydrogen';
-    const fallbackLevel = opts.light ? (S.digestThinkingLevel || S.thinkingLevel || '') : (S.thinkingLevel || '');
+    const fallbackLevel = opts.thinkingLevel
+      ? (S.apiReady ? opts.thinkingLevel : (S.thinkingLevel || ''))
+      : (opts.light ? (S.digestThinkingLevel || S.thinkingLevel || '') : (S.thinkingLevel || ''));
     const timeoutMs = typeof S.fetchTimeoutMs === 'number' ? S.fetchTimeoutMs : 180000;
     const startedAt = Date.now();
     const hasNativeTimeout = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' && typeof AbortSignal.any === 'function';
-    let reqSignal, timeoutSignal = null, reqCtl = null, timer = null, clientTimedOut = false;
+    let reqSignal, timeoutSignal = null, reqCtl = null, timer = null, liveTimer = null, clientTimedOut = false;
+    let streamLevel = fallbackLevel, streamModel = fallbackModel, httpStatus = 0, firstTokenMs = null;
     const onOuterAbort = () => { if (reqCtl) reqCtl.abort(); };
     if (hasNativeTimeout) {
       if (timeoutMs > 0) timeoutSignal = AbortSignal.timeout(timeoutMs);
@@ -2652,36 +2709,63 @@ function remoteSample(max){
     }
     const isClientTimeout = e => (timeoutSignal && timeoutSignal.aborted) || clientTimedOut || (e && e.name === 'TimeoutError');
     const timeoutDetail = () => '瀏覽器等待回應超過 ' + (timeoutMs >= 1000 ? Math.round(timeoutMs / 1000) + ' 秒' : timeoutMs + ' 毫秒');
+    const syncProgress = () => {
+      const info = {pending: true, model: streamModel, thinkingLevel: streamLevel, status: httpStatus, ttftMs: firstTokenMs, elapsedMs: Date.now() - startedAt};
+      S.lastReq = info;
+      renderApiStatus();
+      if (opts.onProgress) opts.onProgress(info);
+    };
     const failReq = errObj => {
+      const finalTtft = typeof errObj.ttftMs === 'number' ? errObj.ttftMs : firstTokenMs;
+      const finalElapsed = typeof errObj.elapsedMs === 'number' ? errObj.elapsedMs : (Date.now() - startedAt);
+      const out = {
+        ...errObj,
+        model: errObj.model || streamModel,
+        thinkingLevel: errObj.thinkingLevel || streamLevel,
+        status: typeof errObj.status === 'number' ? errObj.status : 0,
+        ttftMs: finalTtft,
+        elapsedMs: finalElapsed
+      };
       S.lastReq = {
         ok: false,
-        code: errObj.code || 'upstream',
-        model: errObj.model || fallbackModel,
-        thinkingLevel: errObj.thinkingLevel || fallbackLevel,
-        status: typeof errObj.status === 'number' ? errObj.status : 0,
-        elapsedMs: typeof errObj.elapsedMs === 'number' ? errObj.elapsedMs : (Date.now() - startedAt)
+        code: out.code || 'upstream',
+        model: out.model,
+        thinkingLevel: out.thinkingLevel,
+        status: out.status,
+        ttftMs: out.ttftMs,
+        elapsedMs: out.elapsedMs
       };
       renderApiStatus();
-      return errObj;
+      return out;
     };
-    S.lastReq = {pending: true, model: fallbackModel, thinkingLevel: fallbackLevel};
-    renderApiStatus();
+    syncProgress();
+    liveTimer = setInterval(syncProgress, 1000);
     try {
       let r;
       try {
         r = await fetch(apiEndpoint(), {
           method: 'POST',
-          headers: {'content-type': 'application/json'},
+          headers: {'content-type': 'application/json', 'accept': 'text/event-stream, application/x-ndjson, application/json'},
           credentials: 'same-origin',
-          body: JSON.stringify({prompt, images, pass, search: !!opts.search, light: !!opts.light, ...(opts.mode ? {mode: opts.mode} : {}), ...(opts.query ? {query: String(opts.query)} : {})}),
+          body: JSON.stringify({
+            prompt, images, pass,
+            search: !!opts.search,
+            light: !!opts.light,
+            ...(opts.mode ? {mode: opts.mode} : {}),
+            ...(opts.thinkingLevel ? {thinkingLevel: opts.thinkingLevel} : {}),
+            ...(opts.query ? {query: String(opts.query)} : {})
+          }),
           ...(reqSignal ? {signal: reqSignal} : {})
         });
       } catch (e) {
-        if (isClientTimeout(e)) throw failReq({code: 'client_timeout', model: fallbackModel, thinkingLevel: fallbackLevel, status: 0, elapsedMs: Date.now() - startedAt, detail: timeoutDetail()});
-        if (opts.signal && opts.signal.aborted) throw failReq({code: 'cancelled', model: fallbackModel, thinkingLevel: fallbackLevel, status: 0, elapsedMs: Date.now() - startedAt});
-        if (e && e.name === 'AbortError') throw failReq({code: 'cancelled', model: fallbackModel, thinkingLevel: fallbackLevel, status: 0, elapsedMs: Date.now() - startedAt});
-        throw failReq({code: 'network', model: fallbackModel, thinkingLevel: fallbackLevel, status: 0, elapsedMs: Date.now() - startedAt, detail: String((e && e.message) || '連線失敗').slice(0, 160)});
+        if (isClientTimeout(e)) throw failReq({code: 'client_timeout', status: 0, detail: timeoutDetail()});
+        if (opts.signal && opts.signal.aborted) throw failReq({code: 'cancelled', status: 0});
+        if (e && e.name === 'AbortError') throw failReq({code: 'cancelled', status: 0});
+        throw failReq({code: 'network', status: 0, detail: String((e && e.message) || '連線失敗').slice(0, 160)});
       }
+      httpStatus = r.status || 0;
+      const hdrLevel = r.headers && r.headers.get ? (r.headers.get('x-thinking-level') || '') : '';
+      if (hdrLevel) streamLevel = hdrLevel;
       if (!r.ok) {
         let j = {};
         try { j = (await r.json()) || {}; } catch (e) {}
@@ -2689,28 +2773,38 @@ function remoteSample(max){
         if (c === 'bad_pass') store(PASS_KEY, '');
         throw failReq({
           code: c,
-          model: j.model || fallbackModel,
-          thinkingLevel: j.thinkingLevel || fallbackLevel,
+          model: j.model || streamModel,
+          thinkingLevel: j.thinkingLevel || streamLevel,
           status: j.status || r.status,
+          ttftMs: typeof j.ttftMs === 'number' ? j.ttftMs : firstTokenMs,
           elapsedMs: typeof j.elapsedMs === 'number' ? j.elapsedMs : (Date.now() - startedAt),
           detail: j.detail || (j.error ? '' : 'HTTP ' + r.status)
         });
       }
+      syncProgress();
       const rd = r.body.getReader(), dec = new TextDecoder();
-      let buf = '', text = '', end = null, streamLevel = fallbackLevel, streamModel = fallbackModel;
-      const line = l => {
-        if (!l.trim()) return;
-        const o = JSON.parse(l);
+      let buf = '', text = '', end = null;
+      const line = raw => {
+        const trimmed = raw.trim();
+        if (!trimmed || trimmed.startsWith(':') || trimmed.startsWith('event:') || trimmed.startsWith('id:') || trimmed.startsWith('retry:')) return;
+        const payload = trimmed.startsWith('data:') ? trimmed.slice(5).trim() : trimmed;
+        if (!payload || payload === '[DONE]') return;
+        const o = JSON.parse(payload);
         if (!o.error && !o.t && !o.done && typeof o.status === 'string') {
           if (o.thinkingLevel) streamLevel = o.thinkingLevel;
           if (o.model) streamModel = o.model;
-          if (o.thinkingLevel || o.model) {
-            S.lastReq = {pending: true, model: streamModel, thinkingLevel: streamLevel};
-            renderApiStatus();
-          }
+          if (typeof o.ttftMs === 'number' && firstTokenMs == null) firstTokenMs = o.ttftMs;
+          syncProgress();
           return;
         }
-        if (o.t) { text += o.t; if (opts.onText) opts.onText({text}); }
+        if (o.t) {
+          if (firstTokenMs == null) {
+            firstTokenMs = typeof o.ttftMs === 'number' ? o.ttftMs : (Date.now() - startedAt);
+            syncProgress();
+          }
+          text += o.t;
+          if (opts.onText) opts.onText({text});
+        }
         else if (o.error) {
           throw failReq({
             code: o.error,
@@ -2718,6 +2812,7 @@ function remoteSample(max){
             model: o.model || streamModel,
             thinkingLevel: o.thinkingLevel || streamLevel,
             status: typeof o.status === 'number' ? o.status : 0,
+            ttftMs: typeof o.ttftMs === 'number' ? o.ttftMs : firstTokenMs,
             elapsedMs: typeof o.elapsedMs === 'number' ? o.elapsedMs : (Date.now() - startedAt),
             text
           });
@@ -2735,32 +2830,41 @@ function remoteSample(max){
         line(buf);
       } catch (e) {
         if (e && e.code) throw e;
-        if (isClientTimeout(e)) throw failReq({code: 'client_timeout', model: streamModel, thinkingLevel: streamLevel, status: 0, elapsedMs: Date.now() - startedAt, detail: timeoutDetail(), text});
-        if (opts.signal && opts.signal.aborted) throw failReq({code: 'cancelled', model: streamModel, thinkingLevel: streamLevel, status: 0, elapsedMs: Date.now() - startedAt, text});
-        if (e && e.name === 'AbortError') throw failReq({code: 'cancelled', model: streamModel, thinkingLevel: streamLevel, status: 0, elapsedMs: Date.now() - startedAt, text});
-        throw failReq({code: 'network', model: streamModel, thinkingLevel: streamLevel, status: r.status || 0, elapsedMs: Date.now() - startedAt, detail: String((e && e.message) || '串流中斷').slice(0, 160), text});
+        if (isClientTimeout(e)) throw failReq({code: 'client_timeout', status: 0, detail: timeoutDetail(), text});
+        if (opts.signal && opts.signal.aborted) throw failReq({code: 'cancelled', status: 0, text});
+        if (e && e.name === 'AbortError') throw failReq({code: 'cancelled', status: 0, text});
+        throw failReq({code: 'network', status: r.status || 0, detail: String((e && e.message) || '串流中斷').slice(0, 160), text});
       }
-      if (!end) throw failReq({code: 'network', model: streamModel, thinkingLevel: streamLevel, status: r.status || 0, elapsedMs: Date.now() - startedAt, detail: '串流未完整結束', text});
-      if (!text.trim()) throw failReq({code: 'empty', model: end.model || streamModel, thinkingLevel: end.thinkingLevel || streamLevel, status: typeof end.status === 'number' ? end.status : (r.status || 200), elapsedMs: typeof end.elapsedMs === 'number' ? end.elapsedMs : (Date.now() - startedAt), detail: end.model || end.provider || ''});
+      if (!end) throw failReq({code: 'network', status: r.status || 0, detail: '串流未完整結束', text});
+      if (!text.trim()) throw failReq({code: 'empty', model: end.model || streamModel, thinkingLevel: end.thinkingLevel || streamLevel, status: typeof end.status === 'number' ? end.status : (r.status || 200), ttftMs: typeof end.ttftMs === 'number' ? end.ttftMs : firstTokenMs, elapsedMs: typeof end.elapsedMs === 'number' ? end.elapsedMs : (Date.now() - startedAt), detail: end.model || end.provider || ''});
       const actualModel = end.model || streamModel;
       const lv = end.thinkingLevel || streamLevel;
-      const httpStatus = typeof end.status === 'number' ? end.status : (r.status || 200);
+      const finalStatus = typeof end.status === 'number' ? end.status : (r.status || 200);
+      const finalTtft = typeof end.ttftMs === 'number' ? end.ttftMs : firstTokenMs;
       const elapsedMs = typeof end.elapsedMs === 'number' ? end.elapsedMs : (Date.now() - startedAt);
       if (lv) {
         if (opts.light) S.digestThinkingLevel = lv;
-        if (!S.thinkingLevel || !opts.light) S.thinkingLevel = lv;
+        if (!S.thinkingLevel) S.thinkingLevel = lv;
       }
       if (!S.apiReady) {
         S.apiReady = true;
-        renderWhere(false, {model: S.model || 'gemini-4-hydrogen', modelName: S.modelName || 'Gemini 4 Hydrogen', thinkingLevel: S.thinkingLevel});
+        renderWhere(false, {model: S.model || 'gemini-4-hydrogen', modelName: S.modelName || 'Gemini 4 Hydrogen', thinkingLevel: activeThinking() || lv});
         if ($('notice').textContent.indexOf('Vercel API 連線異常') === 0) notice('');
       }
-      S.lastReq = {ok: true, model: actualModel, thinkingLevel: lv, status: httpStatus, elapsedMs};
+      S.lastReq = {ok: true, model: actualModel, thinkingLevel: lv, status: finalStatus, ttftMs: finalTtft, elapsedMs};
       renderApiStatus();
       const modelTag = actualModel === 'short_circuit' ? actualModel : fmtModelTag(actualModel, lv);
-      const engine = [ENGINE[end.provider] || end.provider, modelTag, 'HTTP ' + httpStatus, (elapsedMs / 1000).toFixed(1) + ' 秒', end.retrieval ? '檢索 ' + end.retrieval : ''].filter(Boolean).join(' · ');
-      return {text, truncated: !!end.truncated, sources: Array.isArray(end.sources) ? end.sources : [], skipped: Array.isArray(end.skipped) ? end.skipped.map(String) : [], engine, model: modelTag, thinkingLevel: lv, status: httpStatus, elapsedMs};
+      const engine = [
+        ENGINE[end.provider] || end.provider,
+        modelTag,
+        'HTTP ' + finalStatus,
+        '首字 ' + fmtTtft(finalTtft, false),
+        '總耗時 ' + (elapsedMs / 1000).toFixed(1) + ' 秒',
+        (end.retrieval && end.retrieval !== 'direct') ? '檢索 ' + end.retrieval : ''
+      ].filter(Boolean).join(' · ');
+      return {text, truncated: !!end.truncated, sources: Array.isArray(end.sources) ? end.sources : [], skipped: Array.isArray(end.skipped) ? end.skipped.map(String) : [], engine, model: modelTag, thinkingLevel: lv, status: finalStatus, ttftMs: finalTtft, elapsedMs};
     } finally {
+      if (liveTimer) clearInterval(liveTimer);
       if (timer) clearTimeout(timer);
       if (reqCtl && opts.signal) opts.signal.removeEventListener('abort', onOuterAbort);
     }
@@ -2839,7 +2943,7 @@ async function detectApi(){
       const code = (c && c.error) || (r.status === 504 || r.status === 408 ? 'server_timeout' : r.status === 429 ? 'rate_limited' : r.status === 503 ? 'not_configured' : 'upstream');
       return {
         ok: false, configured: false, data: c,
-        code, status: r.status, elapsedMs,
+        code, status: r.status, ttftMs: null, elapsedMs,
         model: (c && c.model) || '', thinkingLevel: (c && c.thinkingLevel) || '',
         detail: (c && c.detail) || ('探測 ' + url + ' 回傳 HTTP ' + r.status)
       };
@@ -2847,7 +2951,7 @@ async function detectApi(){
     if (parseErr || !c || c.app !== '睇書記錄') {
       return {
         ok: false, configured: false, data: null,
-        code: 'upstream', status: r.status, elapsedMs,
+        code: 'upstream', status: r.status, ttftMs: null, elapsedMs,
         model: '', thinkingLevel: '',
         detail: '探測 ' + url + ' 未回傳有效 JSON 設定（可能遭 Vercel 預覽權限頁或代理攔截）'
       };
@@ -2855,18 +2959,18 @@ async function detectApi(){
     if (!c.configured) {
       return {
         ok: true, configured: false, data: c,
-        code: 'not_configured', status: r.status, elapsedMs,
+        code: 'not_configured', status: r.status, ttftMs: null, elapsedMs,
         model: c.model || '', thinkingLevel: c.thinkingLevel || '',
         detail: '後端 ' + url + ' 回報 configured=false（請在 Vercel Settings > Environment Variables 為此環境（Production／Preview）設定 GEMINI_API_KEY 與 APP_PASSCODE 後重新部署）'
       };
     }
-    return {ok: true, configured: true, data: c, code: '', status: r.status, elapsedMs, model: c.model || '', thinkingLevel: c.thinkingLevel || '', detail: ''};
+    return {ok: true, configured: true, data: c, code: '', status: r.status, ttftMs: null, elapsedMs, model: c.model || '', thinkingLevel: c.thinkingLevel || '', detail: ''};
   } catch (e) {
     const elapsedMs = Date.now() - startedAt;
     const isTo = timedOut || (e && e.name === 'TimeoutError');
     return {
       ok: false, configured: false, data: null,
-      code: isTo ? 'client_timeout' : 'network', status: 0, elapsedMs,
+      code: isTo ? 'client_timeout' : 'network', status: 0, ttftMs: null, elapsedMs,
       model: '', thinkingLevel: '',
       detail: isTo ? ('探測 ' + url + ' 逾時（超過 ' + Math.round(timeoutMs / 1000) + ' 秒）') : String((e && e.message) || ('無法連線至 ' + url)).slice(0, 160)
     };
@@ -2882,20 +2986,20 @@ function renderApiStatus(){
   p.hidden = false;
   const r = S.lastReq;
   if (!r) {
-    const tag = fmtModelTag(S.model || 'gemini-4-hydrogen', S.thinkingLevel || '');
+    const tag = fmtModelTag(S.model || 'gemini-4-hydrogen', activeThinking());
     const srvSec = Math.round((S.serverTimeoutMs || 165000) / 1000);
     const cliSec = Math.round((S.fetchTimeoutMs || 180000) / 1000);
-    p.replaceChildren('底部狀態列：模型 ' + tag + '｜區域：' + (S.region || 'iad1') + '｜逾時：後端 ' + srvSec + ' 秒／前端 ' + cliSec + ' 秒｜HTTP：尚無請求｜耗時：—');
+    p.replaceChildren('底部狀態列：模型 ' + tag + '｜區域：' + (S.region || 'iad1') + '｜逾時：後端 ' + srvSec + ' 秒／前端 ' + cliSec + ' 秒｜HTTP：尚無請求｜首字耗時 (TTFT)：—｜總耗時：—');
     return;
   }
   if (r.pending) {
-    p.replaceChildren('底部狀態列：請求進行中｜模型：' + fmtModelTag(r.model, r.thinkingLevel) + '｜HTTP：等待中｜耗時：計時中…');
+    const httpText = r.status ? String(r.status) : '連線中';
+    p.replaceChildren('底部狀態列：請求進行中｜模型：' + fmtModelTag(r.model, r.thinkingLevel) + '｜HTTP：' + httpText + '｜首字耗時 (TTFT)：' + fmtTtft(r.ttftMs, true) + '｜總耗時：' + fmtSec(r.elapsedMs));
     return;
   }
   const tag = r.model === 'short_circuit' ? r.model : fmtModelTag(r.model, r.thinkingLevel);
   const httpText = r.status ? String(r.status) : '無回應';
-  const secText = typeof r.elapsedMs === 'number' ? (r.elapsedMs / 1000).toFixed(1) + ' 秒' : '未知';
-  p.replaceChildren('底部狀態列：' + (r.ok ? '上次請求成功' : '上次請求失敗（' + errKind(r.code) + '）') + '｜模型：' + tag + '｜HTTP：' + httpText + '｜耗時：' + secText);
+  p.replaceChildren('底部狀態列：' + (r.ok ? '上次請求成功' : '上次請求失敗（' + errKind(r.code) + '）') + '｜模型：' + tag + '｜HTTP：' + httpText + '｜首字耗時 (TTFT)：' + fmtTtft(r.ttftMs, false) + '｜總耗時：' + fmtSec(r.elapsedMs));
 }
 function renderWhere(inClaude, web){
   const p = $('whereAmI'), a = el('a', 'link');
@@ -2906,15 +3010,16 @@ function renderWhere(inClaude, web){
     const modelTag = fmtModelTag(web.model || 'gemini-4-hydrogen', lv);
     const lvText = lv ? '｜思考檔位 ' + lv : '｜思考檔位待後端回報';
     a.href = CLAUDE_URL; a.textContent = '打開 Claude 版';
-    p.replaceChildren('你正在用網頁版：上載後經本網站取得 AI 答覆（單一引擎 Google 官方 ' + label + ' · ' + modelTag + lvText + '，不自動切換其他模型），記錄只存在這部裝置的瀏覽器。', ' ', a);
+    p.replaceChildren('你正在用網頁版：上載後經本網站取得 AI 答覆（單一引擎 Google 官方 ' + label + ' · ' + modelTag + lvText + '，不自動降檔、不自動切換其他模型），記錄只存在這部裝置的瀏覽器。', ' ', a);
   }
   else if (inClaude) {
     a.href = PAGES_URL; a.textContent = '打開 GitHub 版（備用）';
     p.replaceChildren('你正在用 Claude 版：上載後自動答覆，記錄跟你的 Claude 帳戶。', ' ', a);
   }
   else {
+    const v = el('a', 'link', '打開 Vercel 正式版'); v.href = VERCEL_URL; v.target = '_blank'; v.rel = 'noopener';
     a.href = CLAUDE_URL; a.textContent = '打開 Claude 版';
-    p.replaceChildren('你正在用 GitHub 版：記錄只存在這部裝置的瀏覽器，答覆要複製到 Claude 取得。', ' ', a);
+    p.replaceChildren('你正在用 GitHub 版：記錄只存在這部裝置的瀏覽器，答覆要複製到 Claude 取得。', ' ', v, ' · ', a);
   }
 }
 async function start(){
@@ -2948,6 +3053,7 @@ async function start(){
         model: probe.model || S.model,
         thinkingLevel: probe.thinkingLevel || S.thinkingLevel,
         status: probe.status || 0,
+        ttftMs: probe.ttftMs ?? null,
         elapsedMs: probe.elapsedMs
       };
     }
@@ -2979,6 +3085,7 @@ async function start(){
         model: probe.model || S.model,
         thinkingLevel: probe.thinkingLevel || S.thinkingLevel,
         status: probe.status || 0,
+        ttftMs: probe.ttftMs ?? null,
         elapsedMs: probe.elapsedMs,
         detail: probe.detail || ''
       }));

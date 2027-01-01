@@ -8,15 +8,15 @@
 
 | | Claude 版 | Vercel 網頁版 | GitHub 版 |
 |---|---|---|---|
-| 打開 | Claude app → Artifacts →「睇書記錄」 | 你的 Vercel 網址 | https://asdc3es513thy.github.io/Reading/ |
-| 答覆 | Claude 自動答覆 | Google 官方 `gemini-4-hydrogen`（單一引擎，不自動切換模型，要通行碼） | 複製提問 → 自己去 AI 對話 → 貼上答覆 |
+| 打開 | Claude app → Artifacts →「睇書記錄」 | https://reading-dusky.vercel.app/ | https://asdc3es513thy.github.io/Reading/ |
+| 答覆 | Claude 自動答覆 | Google 官方 `gemini-4-hydrogen`（單一引擎，不自動降檔或切換模型，要通行碼） | 複製提問 → 自己去 AI 對話 → 貼上答覆 |
 | 新書推介 | 沒有 | 有（每星期自動） | 沒有 |
 | 記錄存放 | Claude 帳戶，換裝置仍在 | 只在該裝置的瀏覽器 | 只在該裝置的瀏覽器 |
 
 - 三個版本的記錄**互不相通**，只能用「匯出／匯入備份」搬（見第八節）。
 - 頁底的版本號三邊相同，即代表程式已同步。
-- 答覆引擎：Claude 版最深入。Vercel 網頁版使用 **Google 官方 Gemini API `gemini-4-hydrogen` 單一引擎**（集中設定於 `api/models.js`，預設思考檔位 `MEDIUM`、`maxOutputTokens: 65536`、`maxImages: 3`；停用 OpenRouter／NVIDIA／Mistral／Gemma、不用中國 AI、嚴禁靜默切換模型）。
-- 「篩書後自動生成十種視覺筆記」自動觸發已完全移除，「全書整理：十種版式」改為純手動按鈕（按「一鍵生成」時仍循序 3 批 `4 + 4 + 2`、批間間隔 **15 秒**執行）。每條答覆下方、底部狀態列與錯誤詳情均會如實顯示實際模型名稱與套用思考檔位（如 `gemini-4-hydrogen (medium)`）、HTTP 狀態碼與請求耗時。`vercel.json` 明確鎖定美國執行區域 `iad1` 並將全鏈逾時對齊至 `150–180 秒`（`maxDuration: 180`、總預算 175 秒、後端單次呼叫 165 秒、前端 180 秒）。
+- 答覆引擎：Claude 版最深入。Vercel 網頁版使用 **Google 官方 Gemini API `gemini-4-hydrogen` 單一引擎**（集中設定於 `api/models.js`，預設思考檔位 `MEDIUM`（深度），可在「開始拆書分析」旁手動切換 `LOW`（極速），`maxOutputTokens: 16384`、`maxImages: 3`、圖片壓縮上限 `1280px` JPEG `0.8`；拆書主流程單次直連 Gemini，零額外外部請求與自動重試；停用 OpenRouter／NVIDIA／Mistral／Gemma、不用中國 AI、嚴禁靜默降檔或切換模型）。
+- 「篩書後自動生成十種視覺筆記」自動觸發已完全移除，「全書整理：十種版式」改為純手動按鈕（按「一鍵生成」時仍循序 3 批 `4 + 4 + 2`、批間間隔 **15 秒**執行）。每條答覆下方、等待進度列、底部狀態列與錯誤詳情均會如實顯示實際模型名稱與套用思考檔位（如 `gemini-4-hydrogen (medium)`）、HTTP 狀態碼、首字耗時 (TTFT) 與總耗時。`vercel.json` 明確鎖定美國執行區域 `iad1` 並將全鏈逾時對齊至 `150–180 秒`（`maxDuration: 180`、總預算 175 秒、後端單次呼叫 165 秒、前端 180 秒）。
 
 ---
 
@@ -29,14 +29,10 @@
    - `APP_PASSCODE`：自訂通行碼（大細楷有分，記住它）
    - 環境揀 **Production**（若需於分支 Preview 預覽網址測試，亦請一併勾選 **Preview**）→ Save
 3. **重新部署**：Deployments → 最新一個 → ⋯ → Redeploy，等到 Ready。
-4. **檢查**：打開 `你的網址/api/ask`，見到 `"configured":true`、`"model":"gemini-4-hydrogen"`、`"thinkingLevel":"medium"`、`"region":"iad1"` 及 `"maxDuration":180` 即成功。
+4. **檢查**：打開 `https://reading-dusky.vercel.app/api/ask`，見到 `"configured":true`、`"model":"gemini-4-hydrogen"`、`"thinkingLevel":"medium"`、`"maxOutputTokens":16384`、`"region":"iad1"` 及 `"maxDuration":180` 即成功。
 5. **在頁面輸入通行碼**：主頁「通行碼」欄輸入一次，之後會記住。
 
-可選變數（改完要 Redeploy）：
-
-| 變數 | 作用 | 預設 |
-|---|---|---|
-| `GEMINI_THINKING` | 已鎖定為 `medium`（殘留舊值或 `minimal` 一律自動鎖回 `medium`） | `medium` |
+> 思考檔位由頁面上「開始拆書分析」旁的開關手動控制（預設 `medium（深度）`，可手動切 `low（極速）`）；不再由 `GEMINI_THINKING` 環境變數靜默降檔。
 
 ---
 
