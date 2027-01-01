@@ -18,3 +18,7 @@ __pycache__/
 
 # npm
 node_modules/
+
+# 環境變數／金鑰（Public Repo 嚴禁提交）
+.env
+.env.*

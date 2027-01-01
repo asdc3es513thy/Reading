@@ -9,18 +9,18 @@ export const GEMINI_MODEL = Object.freeze({
   modalities: Object.freeze(['text', 'image']),
   supportsImages: true,
   maxImages: 3,
-  // 思考檔位集中在此（預設 'LOW' 確保速度，日後可單獨改為 'MEDIUM'）；gemini-4-hydrogen 不支援 'MINIMAL' 或關閉思考
-  defaultThinking: 'LOW',
-  digestThinking: 'LOW',
-  validThinkingLevels: Object.freeze(['LOW', 'MEDIUM', 'HIGH', 'XHIGH']),
-  // 官方單次同步／串流輸出上限為 65536（思考與正文共用此上限，足夠完整輸出 6 個核心概念＋五步閱讀管線＋2 條蘇格拉底提問不被截斷）
+  // 思考檔位集中在此並鎖定為 'MEDIUM'；嚴禁傳入 'MINIMAL'、thinkingBudget 或降回低思考檔位
+  defaultThinking: 'MEDIUM',
+  digestThinking: 'MEDIUM',
+  validThinkingLevels: Object.freeze(['MEDIUM']),
+  // 官方單次同步／串流輸出上限為 65536（>= 16384，含思考與正文總量，足夠完整輸出 6 個核心概念＋五步閱讀管線＋2 條蘇格拉底提問）
   maxOutputTokens: 65536,
   digestMaxOutputTokens: 65536,
-  // Vercel Fluid Compute Hobby 上限 300s；放寬至 200s，留出 20s 餘裕讓後端 180s 逾時先回傳結構化 504
-  maxDuration: 200,
-  serverTimeoutMs: 180000,
-  totalBudgetMs: 190000,
-  fetchTimeoutMs: 185000,
+  // Vercel Fluid Compute Hobby 上限 300s；全鏈對齊 150–180 秒：後端單次呼叫 165s < 總預算 175s < Vercel maxDuration 180s = 前端逾時 180s，確保結構化 504 先於前端中斷送達
+  maxDuration: 180,
+  serverTimeoutMs: 165000,
+  totalBudgetMs: 175000,
+  fetchTimeoutMs: 180000,
   // 十種視覺筆記防撞牆節奏（純手動觸發）：循序分批（4 + 4 + 2 共 3 批），批間冷卻間隔 15 秒
   digestBatchSize: 4,
   digestGapMs: 15000

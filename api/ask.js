@@ -1,5 +1,5 @@
 // Vercel 函數：Stage 1（零成本獨立檢索）→ Stage 2（Google 官方 Gemini 4 Hydrogen 單一引擎，嚴格排除中國 AI、OpenRouter／NVIDIA／Mistral，禁止靜默切換）。
-// 1. 單一引擎：gemini-4-hydrogen（文字＋圖片；預設思考檔位 low，集中於 api/models.js）。
+// 1. 單一引擎：gemini-4-hydrogen（文字＋圖片；預設思考檔位 medium，集中於 api/models.js）。
 // 2. Stage 1 管線（全程免付費搜尋 Key）：
 //    - 分流 A（user_text）：內文頁圖片（模式 A）、未附書名之目錄圖片或足夠長度貼入原文，跳過外部網頁搜尋，標記 [讀者貼入原文] 直入 Stage 2。
 //    - 模式 B 封面篩書補位（cover+L0+L1）：僅拍封面的篩書圖片（模式 B）若附帶書名／作者文字（body.query 或提示詞指明），允許走 L0 ＋ L1（Serper / SerpApi / DDG+Jina）補齊 [已檢索確認] 證據包；若外部零命中則退回 user_text 保留圖片分析。
@@ -12,7 +12,8 @@ import {GEMINI_MODEL, VERCEL_REGION, ALLOWED_MODEL_IDS, assertAllowedModel, reso
 
 ALLOWED_MODEL_IDS.forEach(assertAllowedModel);
 
-export const maxDuration = GEMINI_MODEL.maxDuration;
+// 明確寫為字面量 180，與 vercel.json 及 GEMINI_MODEL.maxDuration 對齊（150–180 秒區間）
+export const maxDuration = 180;
 
 const MAX_IMAGES = GEMINI_MODEL.maxImages;
 const MAX_PROMPT = 60000;
@@ -30,7 +31,7 @@ const TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const BLOCKED = new Set(['SAFETY', 'RECITATION', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII']);
 const LOCATION_BLOCK_RE = /user location is not supported|location is not supported|not available in your (?:country|region)|country, region, or territory not supported/i;
 const USER_SOURCE_NOTE = '（系統檢索註：本次已有書頁圖片或足夠長度的貼入原文（檢索層級：user_text），已跳過外部網頁搜尋。所有書本事實僅限依據附圖或貼入原文並標註 [讀者貼入原文]；凡附圖與貼入原文未展示的章節、論點、數據或批評，一律標註 [未驗證—缺來源] 並硬拒答，嚴禁憑模型記憶腦補。）\n\n';
-const MODE_B_IMAGE_NOTE = '（系統檢索註：本次為模式 B 附圖拆書分析（檢索層級：user_text），已跳過外部網頁搜尋並直接進入視覺辨識與推理。請先辨識附圖中的書名、作者、目錄、封底或內文，附圖明確可見文字標 [讀者貼入原文]。若可清楚辨識該書且你對全書實際內容具備高／中把握度（或附圖已提供目錄／封底／正文），請完整輸出區塊 1 至區塊 3；若圖片模糊無法辨識，或該書屬冷門／新書導致對全書實際內容把握度為「低」，必須將辨識把握度標為「低」、明確提示「無法確認全書內容，建議補拍目錄頁、封底簡介或貼上段落再分析」並標 [未驗證—缺來源]，嚴禁憑書名腦補「書中重點」與「6 個核心概念」。）\n\n';
+const MODE_B_IMAGE_NOTE = '（系統檢索註：本次為模式 B 附圖拆書分析（檢索層級：user_text），已跳過外部網頁搜尋並直接進入視覺辨識與推理。請先辨識附圖中的書名、作者、目錄、封底或內文，附圖明確可見文字標 [讀者貼入原文]。若可清楚辨識該書且你對全書實際內容具備高／中把握度（或附圖已提供目錄／封底／正文），請完整輸出區塊 1 至區塊 3；若圖片模糊無法辨識，或該書屬冷門／新書導致對全書實際內容把握度為「低」，必須將辨識把握度標為「低」、明確標示「資訊不足／無法確認：無法確認全書內容，建議補拍目錄頁、封底簡介或貼上段落再分析」並標 [未驗證—缺來源]，立刻停止硬編內容，嚴禁杜撰章節、作者觀點、「書中重點」與「6 個核心概念」。）\n\n';
 
 const json = (status, body, extraHeaders = {}) => new Response(JSON.stringify(body), {
   status, headers: {'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...extraHeaders}
@@ -46,6 +47,11 @@ class ProviderError extends Error {
 const short = m => String(m || '').replace(/\s+/g, ' ').slice(0, 280);
 const normDash = s => String(s || '').replace(/\[未驗證[—\-–―]+缺來源\]/g, '[未驗證—缺來源]');
 const httpStatusOf = e => (e && typeof e.status === 'number' && e.status > 0) ? e.status : 0;
+function resolveApiThinking(light = false) {
+  const level = resolveThinkingLevel(process.env.GEMINI_THINKING, light);
+  const apiLevel = (ThinkingLevel && ThinkingLevel[level]) || level;
+  return {apiLevel, displayLevel: String(apiLevel).toLowerCase()};
+}
 
 export function GET() {
   return json(200, {
@@ -55,11 +61,13 @@ export function GET() {
     providers: hasEnv('GEMINI_API_KEY') ? [GEMINI_MODEL.provider] : [],
     model: GEMINI_MODEL.id,
     modelName: GEMINI_MODEL.label,
-    thinkingLevel: resolveThinkingLevel(process.env.GEMINI_THINKING, false).toLowerCase(),
-    digestThinkingLevel: resolveThinkingLevel(process.env.GEMINI_THINKING, true).toLowerCase(),
+    thinkingLevel: resolveApiThinking(false).displayLevel,
+    digestThinkingLevel: resolveApiThinking(true).displayLevel,
+    maxOutputTokens: GEMINI_MODEL.maxOutputTokens,
     region: VERCEL_REGION,
     maxDuration,
     serverTimeoutMs: GEMINI_MODEL.serverTimeoutMs,
+    totalBudgetMs: GEMINI_MODEL.totalBudgetMs,
     fetchTimeoutMs: GEMINI_MODEL.fetchTimeoutMs,
     digestBatchSize: GEMINI_MODEL.digestBatchSize,
     digestGapMs: GEMINI_MODEL.digestGapMs
@@ -70,23 +78,28 @@ export async function POST(request) {
   const reqStarted = Date.now();
   const elapsedMs = () => Math.max(0, Date.now() - reqStarted);
   const reqDeadline = reqStarted + (Number(process.env.TOTAL_BUDGET_MS) || TOTAL_BUDGET_MS);
-  if (!configured()) return json(503, {error: 'not_configured'});
+  const defaultThinking = resolveApiThinking(false);
+  const earlyErr = (status, error, extra = {}) => json(status, {
+    error, model: GEMINI_MODEL.id, thinkingLevel: defaultThinking.displayLevel, status, elapsedMs: elapsedMs(), ...extra
+  });
+  if (!configured()) return earlyErr(503, 'not_configured');
   let body;
-  try { body = await request.json(); } catch (e) { return json(400, {error: 'bad_request'}); }
-  if (!body || String(body.pass || '').trim() !== process.env.APP_PASSCODE.trim()) return json(401, {error: 'bad_pass'});
+  try { body = await request.json(); } catch (e) { return earlyErr(400, 'bad_request'); }
+  if (!body || String(body.pass || '').trim() !== process.env.APP_PASSCODE.trim()) return earlyErr(401, 'bad_pass');
   const rawPrompt = typeof body.prompt === 'string' ? body.prompt : '';
-  if (!rawPrompt) return json(400, {error: 'bad_request'});
-  if (rawPrompt.length > MAX_PROMPT) return json(413, {error: 'prompt_too_large'});
+  if (!rawPrompt) return earlyErr(400, 'bad_request');
+  if (rawPrompt.length > MAX_PROMPT) return earlyErr(413, 'prompt_too_large');
   const images = Array.isArray(body.images) ? body.images : [];
-  if (images.length > MAX_IMAGES) return json(413, {error: 'too_many_images'});
+  if (images.length > MAX_IMAGES) return earlyErr(413, 'too_many_images');
   for (const im of images) {
-    if (!im || !TYPES.has(im.type) || typeof im.data !== 'string' || !im.data) return json(400, {error: 'image_rejected'});
+    if (!im || !TYPES.has(im.type) || typeof im.data !== 'string' || !im.data) return earlyErr(400, 'image_rejected');
   }
   const search = body.search === true, light = body.light === true;
   const reqMode = typeof body.mode === 'string' ? body.mode.trim().toUpperCase() : '';
   const requestedModel = typeof body.model === 'string' ? body.model.trim() : '';
-  const appliedLevel = resolveThinkingLevel(process.env.GEMINI_THINKING, light);
-  const levelLower = appliedLevel.toLowerCase();
+  const reqThinking = resolveApiThinking(light);
+  const appliedLevel = reqThinking.apiLevel;
+  const levelLower = reqThinking.displayLevel;
 
   // 嚴格驗證模型（單一引擎 gemini-4-hydrogen；封鎖中國 AI、OpenRouter／NVIDIA／Mistral／Gemma 與 :free 模型）
   if (requestedModel) {
@@ -135,10 +148,11 @@ export async function POST(request) {
       {t: s1.refusalText},
       {
         done: true, truncated: false, stop: 'short_circuit', sources: [],
-        provider: 'none', model: 'short_circuit', retrieval: 'short_circuit', skipped: [],
-        debug: {retrieval: 'short_circuit', provider: 'none', model: 'short_circuit', evidenceChars: 0}
+        provider: 'none', model: 'short_circuit', thinkingLevel: levelLower,
+        status: 200, elapsedMs: elapsedMs(), retrieval: 'short_circuit', skipped: [],
+        debug: {retrieval: 'short_circuit', provider: 'none', model: 'short_circuit', thinkingLevel: levelLower, status: 200, elapsedMs: elapsedMs(), evidenceChars: 0}
       }
-    ], {...baseHeaders, 'x-reasoning-provider': 'none', 'x-reasoning-model': 'short_circuit'});
+    ], {...baseHeaders, 'x-reasoning-provider': 'none', 'x-reasoning-model': 'short_circuit', 'x-thinking-level': levelLower});
   }
 
   // ---------- Stage 2：Google 官方 Gemini 4 Hydrogen（立即建立串流，零緩衝轉發）----------
@@ -212,6 +226,7 @@ export async function POST(request) {
         }
         const rem = Math.max(2500, reqDeadline - Date.now());
         opened = await openGemini(images, stage2Prompt, streamAbort.signal, light, rem, appliedLevel);
+        const sentThinkingLevel = opened.thinkingLevel;
         for await (const ev of opened.events) {
           if (closed) break;
           if (!ev) continue;
@@ -219,17 +234,21 @@ export async function POST(request) {
           else if (ev.end) {
             const resolvedModel = ev.model || opened.model || GEMINI_MODEL.id;
             if (ev.refused) {
-              send({error: 'refused', detail: `${resolvedModel} 內容遭安全過濾`, model: resolvedModel, thinkingLevel: levelLower, status: 200, elapsedMs: elapsedMs(), retrieval: s1.tier});
+              send({error: 'refused', detail: `${resolvedModel} 內容遭安全過濾`, model: resolvedModel, thinkingLevel: sentThinkingLevel, status: 200, elapsedMs: elapsedMs(), retrieval: s1.tier});
             } else {
               const mergedSources = dedupeSources([...(s1.sources || []), ...(ev.sources || [])]);
+              const doneElapsed = elapsedMs();
               send({
                 done: true, truncated: !!ev.truncated, stop: ev.stop || '',
                 sources: mergedSources, provider: GEMINI_MODEL.provider, model: resolvedModel,
-                requestedModel: GEMINI_MODEL.id, thinkingLevel: levelLower,
+                requestedModel: GEMINI_MODEL.id, thinkingLevel: sentThinkingLevel,
+                status: 200, elapsedMs: doneElapsed,
                 retrieval: s1.tier, skipped: [],
                 debug: {
                   retrieval: s1.tier, provider: GEMINI_MODEL.provider, model: resolvedModel,
-                  requestedModel: GEMINI_MODEL.id, thinkingLevel: levelLower,
+                  requestedModel: GEMINI_MODEL.id, thinkingLevel: sentThinkingLevel,
+                  status: 200, elapsedMs: doneElapsed,
+                  maxOutputTokens: light ? GEMINI_MODEL.digestMaxOutputTokens : GEMINI_MODEL.maxOutputTokens,
                   evidenceChars: s1.evidenceBlock ? s1.evidenceBlock.length : 0
                 }
               });
@@ -745,7 +764,7 @@ function buildEvidencePack(rawItems, l0Only, isScreenMode = false) {
   if (!items.length) return '';
   const intro = l0Only
     ? (isScreenMode
-      ? '（系統檢索證據包 — 僅命中 L0 公共書目底盤，缺章節與深層論點：以下書目屬 [已檢索確認]。請以區塊 0 的「辨識把握度」把關：若對該書實際內容把握度為「高／中」，可結合附圖可見的 [讀者貼入原文] 完整輸出區塊 1 至區塊 3，但不捏造未驗證之具體章節／數據（缺處標 [未驗證—缺來源]）；若圖片模糊或該書冷門／新書導致把握度為「低」，必須明確提示「無法確認全書內容，建議補拍目錄頁、封底簡介或貼上段落再分析」並標 [未驗證—缺來源]，嚴禁憑書名腦補「書中重點」與「6 個核心概念」。節內嚴禁使用粗方括號符號：\n'
+      ? '（系統檢索證據包 — 僅命中 L0 公共書目底盤，缺章節與深層論點：以下書目屬 [已檢索確認]。請以區塊 0 的「辨識把握度」把關：若對該書實際內容把握度為「高／中」，可結合附圖可見的 [讀者貼入原文] 完整輸出區塊 1 至區塊 3，但不捏造未驗證之具體章節／數據（缺處標 [未驗證—缺來源]）；若圖片模糊或該書冷門／新書導致把握度為「低」，必須明確標示「資訊不足／無法確認：無法確認全書內容，建議補拍目錄頁、封底簡介或貼上段落再分析」並標 [未驗證—缺來源]，立刻停止硬編內容，嚴禁杜撰章節、作者觀點、「書中重點」與「6 個核心概念」。節內嚴禁使用粗方括號符號：\n'
       : '（系統檢索證據包 — 僅命中 L0 公共書目底盤，缺章節與深層論點：以下書目屬 [已檢索確認]。強制規則：你只能輸出下方已確認的基本書目事實及附圖／貼入原文明確可見的 [讀者貼入原文] 內容；凡涉及未查證且附圖未展示的全書核心論點、章節內容、核心概念或批評，必須一律標註 [未驗證—缺來源] 並硬拒答，嚴禁憑模型記憶補完，並在下一步提示用戶補拍目錄／前言或貼上任一篇書評網址。節內嚴禁使用粗方括號符號：\n')
     : '（系統檢索證據包 — Stage 1 獨立檢索完成，以下編號資料均屬 [已檢索確認]；你處於純推理階段，嚴禁腦補證據包與讀者原文以外的書本事實，缺來源處一律標 [未驗證—缺來源]，節內嚴禁使用粗方括號符號：\n';
   const outro = '\n）';
@@ -780,13 +799,13 @@ function buildShortCircuitText(titleHint, isRecs) {
   return [
     `書名：${titleHint || '未能判斷'}｜作者：未能判斷｜辨識把握度：低`,
     '類型：未能判斷',
-    '無法確認全書內容，建議補拍目錄頁、封底簡介或貼上段落再分析',
+    '資訊不足／無法確認：無法確認全書內容，建議補拍目錄頁、封底簡介或貼上段落再分析',
     '',
     '【區塊 1：原書視角】',
-    '[未驗證—缺來源] 無可用讀者原文或圖片，且 Stage 1 獨立檢索（直讀網址、L0 公共書目、L1 網頁檢索）全數無有效命中。後端已執行零來源確定性短路硬拒答，絕不憑書名腦補「書中重點」與「6 個核心概念」。',
+    '[未驗證—缺來源] 資訊不足／無法確認：無可用讀者原文或圖片，且 Stage 1 獨立檢索（直讀網址、L0 公共書目、L1 網頁檢索）全數無有效命中。後端已執行零來源確定性短路硬拒答，停止硬編內容，絕不杜撰章節、作者觀點、「書中重點」與「6 個核心概念」。',
     '',
     '【區塊 2：以我角度】',
-    '[未驗證—缺來源] 缺乏可驗證的原書內容與來源，暫不推演五步閱讀管線。請先補拍目錄頁、封底簡介或內文段落（最多 3 張），或貼上書評網址（http:// 或 https://）後再分析。',
+    '[未驗證—缺來源] 資訊不足／無法確認：缺乏可驗證的原書內容與來源，暫不推演五步閱讀管線。請先補拍目錄頁、封底簡介或內文段落（最多 3 張），或貼上書評網址（http:// 或 https://）後再分析。',
     '',
     '【區塊 3：蘇格拉底式提問】',
     '1. 在尚未拿到這本書的目錄或核心段落之前，你原本預期它能解決哪一個具體問題？如果找不到證據，你要改用什麼標準決定是否繼續花時間讀它？',
@@ -904,13 +923,12 @@ async function openGemini(images, prompt, outerSignal, light, remMs, appliedLeve
   if (process.env.GEMINI_BASE_URL) httpOptions.baseUrl = process.env.GEMINI_BASE_URL;
   const ai = new GoogleGenAI({apiKey: process.env.GEMINI_API_KEY.trim(), httpOptions});
   const parts = [...images.map(im => ({inlineData: {mimeType: im.type, data: im.data}})), {text: prompt}];
-  const level = appliedLevel || resolveThinkingLevel(process.env.GEMINI_THINKING, light);
-  const thinkingLevel = (ThinkingLevel && ThinkingLevel[level]) || level;
+  const thinkingLevel = appliedLevel || resolveApiThinking(light).apiLevel;
   const maxOutputTokens = light ? GEMINI_MODEL.digestMaxOutputTokens : GEMINI_MODEL.maxOutputTokens;
   const baseTimeout = Number(process.env.PROVIDER_TIMEOUT_MS) || GEMINI_TIMEOUT_MS;
   const timeoutMs = remMs ? Math.min(baseTimeout, remMs) : baseTimeout;
   const model = GEMINI_MODEL.id;
-  // gemini-4-hydrogen 僅支援 thinkingLevel（LOW/MEDIUM/HIGH/XHIGH）；不可傳 thinkingBudget、temperature、topP、topK 或 candidateCount
+  // gemini-4-hydrogen 鎖定 thinkingLevel: "MEDIUM"；不可傳 thinkingBudget、MINIMAL、temperature、topP、topK 或 candidateCount
   const config = {maxOutputTokens, thinkingConfig: {thinkingLevel}};
 
   const {signal, cleanup} = makeScopedSignal(timeoutMs, outerSignal);
@@ -925,7 +943,7 @@ async function openGemini(images, prompt, outerSignal, light, remMs, appliedLeve
     return {
       name: GEMINI_MODEL.provider,
       model,
-      thinkingLevel: level.toLowerCase(),
+      thinkingLevel: String(config.thinkingConfig.thinkingLevel).toLowerCase(),
       cleanup: safeCleanup,
       events: geminiEvents(res, model, safeCleanup, signal, outerSignal, timeoutMs)
     };
