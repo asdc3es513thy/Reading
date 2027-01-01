@@ -1,5 +1,5 @@
 // 測試 api/ask.js 與 api/models.js：用本機假 Stage 1 檢索端點與假 Gemini SSE 伺服器（GEMINI_BASE_URL），全程離線不花額度。
-// 驗證單一引擎 gemini-4-hydrogen、LOW 思考檔位、即時零緩衝串流、禁用 SDK 429 重試、中國 AI 與外部引擎黑名單、錯誤透明度及 Stage 1 事實閘門。
+// 驗證單一引擎 gemini-4-hydrogen、鎖定 MEDIUM 思考檔位、即時零緩衝串流、禁用 SDK 429 重試、中國 AI 與外部引擎黑名單、錯誤透明度及 Stage 1 事實閘門。
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import {ALLOWED_MODEL_IDS, assertAllowedModel, GEMINI_MODEL, isChineseModel, resolveThinkingLevel, VERCEL_REGION} from '../api/models.js';
@@ -283,8 +283,9 @@ assert.equal(GEMINI_MODEL.fetchTimeoutMs, 180000);
 assert.equal(GEMINI_MODEL.digestBatchSize, 4);
 assert.equal(GEMINI_MODEL.digestGapMs, 15000);
 assert.deepEqual(ALLOWED_MODEL_IDS, ['gemini-4-hydrogen']);
-assert.equal(resolveThinkingLevel('low'), 'LOW');
+assert.equal(resolveThinkingLevel('low'), 'MEDIUM');
 assert.equal(resolveThinkingLevel('medium'), 'MEDIUM');
+assert.equal(resolveThinkingLevel('high'), 'MEDIUM');
 assert.equal(resolveThinkingLevel('minimal'), 'MEDIUM');
 assert.equal(resolveThinkingLevel(''), 'MEDIUM');
 assert.equal(assertAllowedModel('gemini-4-hydrogen'), 'gemini-4-hydrogen');
@@ -356,7 +357,7 @@ out.chineseFlags = [
   'moonshotai/kimi-k2:free', 'minimax/minimax-m2:free', 'particle-ai/particle-1:free'
 ].every(isChineseModel);
 
-// 4. 單一引擎附圖 SSE 串流：檢查 wire JSON payload（thinkingLevel: LOW, maxOutputTokens: 65536, 無禁傳參數）
+// 4. 單一引擎附圖 SSE 串流：檢查 wire JSON payload（thinkingLevel: MEDIUM, maxOutputTokens: 65536, 無禁傳參數）
 let b0 = seen.length;
 const r = await post({pass: 'secret', prompt: '提問', images: [{type: 'image/png', data: 'AAAA'}]});
 out.okStatus = r.status;
@@ -406,17 +407,18 @@ for (;;) {
 out.streamTimings = streamTimings;
 mode = 'ok';
 
-// 6. GEMINI_THINKING 覆寫測試（low 生效，minimal 安全退回 MEDIUM）
+// 6. GEMINI_THINKING 鎖定測試（即使環境變數殘留 low 或 minimal，仍一律鎖定為 MEDIUM）
 process.env.GEMINI_THINKING = 'low';
 b0 = seen.length;
-const lowLines = await last({pass: 'secret', prompt: '低思考覆寫測試'});
-out.thinkingLow = {
+const lowLines = await last({pass: 'secret', prompt: '舊環境變數鎖定測試'});
+out.thinkingLowLocked = {
+  getLevel: (await api.GET().json()).thinkingLevel,
   wireLevel: seen.slice(b0).find(x => isGeminiPath(x.path))?.body?.generationConfig?.thinkingConfig?.thinkingLevel,
   doneLevel: lowLines.at(-1)?.thinkingLevel
 };
 process.env.GEMINI_THINKING = 'minimal';
 b0 = seen.length;
-const minLines = await last({pass: 'secret', prompt: '無效 minimal 測試'});
+const minLines = await last({pass: 'secret', prompt: '無效 minimal 鎖定測試'});
 out.thinkingMinimalFallback = {
   wireLevel: seen.slice(b0).find(x => isGeminiPath(x.path))?.body?.generationConfig?.thinkingConfig?.thinkingLevel,
   doneLevel: minLines.at(-1)?.thinkingLevel
@@ -493,6 +495,8 @@ out.userTextBranch = {
   tierHeader: utRes.headers.get('x-retrieval-tier'),
   done: utLines[utLines.length - 1],
   s1Calls: seen.slice(b4).filter(x => isStage1Path(x.path)).length,
+  thinkingLevel: utLlm?.body?.generationConfig?.thinkingConfig?.thinkingLevel,
+  maxOutputTokens: utLlm?.body?.generationConfig?.maxOutputTokens,
   sentPrompt: utLlm ? msgText(utLlm.body) : ''
 };
 
@@ -573,6 +577,8 @@ out.modeBCoverSerpApi = {
   tierHeader: mbRes.headers.get('x-retrieval-tier'),
   serpApiCalled: seen.slice(b4).some(x => x.path.startsWith('/serpapi')),
   hasInlineImage: mbLlm ? hasImgPart(mbLlm.body) : false,
+  thinkingLevel: mbLlm?.body?.generationConfig?.thinkingConfig?.thinkingLevel,
+  maxOutputTokens: mbLlm?.body?.generationConfig?.maxOutputTokens,
   sentPrompt: mbLlm ? msgText(mbLlm.body) : ''
 };
 delete process.env.SERPAPI_API_KEY;
@@ -590,6 +596,8 @@ out.modeBTextOnly = {
   tierHeader: mbTextRes.headers.get('x-retrieval-tier'),
   llmCalls: seen.slice(b4).filter(x => isLlmPath(x.path)).length,
   hasInlineImage: mbTextLlm ? hasImgPart(mbTextLlm.body) : false,
+  thinkingLevel: mbTextLlm?.body?.generationConfig?.thinkingConfig?.thinkingLevel,
+  maxOutputTokens: mbTextLlm?.body?.generationConfig?.maxOutputTokens,
   sentPrompt: mbTextLlm ? msgText(mbTextLlm.body) : ''
 };
 
@@ -682,8 +690,9 @@ assert.ok(out.streamTimings.tThinking < out.streamTimings.geminiHeadersSentAt, '
 assert.ok(out.streamTimings.tChunk1 > 0 && out.streamTimings.geminiChunk2SentAt > 0);
 assert.ok(out.streamTimings.tChunk1 < out.streamTimings.geminiChunk2SentAt, 'chunk 1 must arrive BEFORE Gemini sends chunk 2');
 
-assert.equal(out.thinkingLow.wireLevel, 'LOW');
-assert.equal(out.thinkingLow.doneLevel, 'low');
+assert.equal(out.thinkingLowLocked.getLevel, 'medium');
+assert.equal(out.thinkingLowLocked.wireLevel, 'MEDIUM');
+assert.equal(out.thinkingLowLocked.doneLevel, 'medium');
 assert.equal(out.thinkingMinimalFallback.wireLevel, 'MEDIUM');
 assert.equal(out.thinkingMinimalFallback.doneLevel, 'medium');
 assert.equal(out.lightReq.thinkingLevel, 'MEDIUM');
@@ -733,6 +742,9 @@ assert.ok(out.shortCircuit.text.includes('【區塊 3：蘇格拉底式提問】
 assert.ok(out.shortCircuit.text.includes('[未驗證—缺來源]'));
 assert.equal(out.userTextBranch.tierHeader, 'user_text');
 assert.equal(out.userTextBranch.s1Calls, 0);
+assert.equal(out.userTextBranch.thinkingLevel, 'MEDIUM');
+assert.equal(out.userTextBranch.maxOutputTokens, 65536);
+assert.equal(out.userTextBranch.done.thinkingLevel, 'medium');
 assert.ok(out.userTextBranch.sentPrompt.includes('[讀者貼入原文]'));
 assert.equal(out.urlJinaBranch.tierHeader, 'url_jina');
 assert.ok(out.urlJinaBranch.sentPrompt.includes('[已檢索確認]'));
@@ -749,10 +761,14 @@ assert.equal(out.modeAImageSkip.s1Calls, 0);
 assert.equal(out.modeBCoverSerpApi.tierHeader, 'cover+L0+L1(serpapi+jina)');
 assert.equal(out.modeBCoverSerpApi.serpApiCalled, true);
 assert.equal(out.modeBCoverSerpApi.hasInlineImage, true);
+assert.equal(out.modeBCoverSerpApi.thinkingLevel, 'MEDIUM');
+assert.equal(out.modeBCoverSerpApi.maxOutputTokens, 65536);
 assert.equal(out.modeBCoverPromptHint.tierHeader, 'cover+L0+L1(ddg+jina)');
 assert.equal(out.modeBTextOnly.tierHeader, 'L0+L1(ddg+jina)');
 assert.equal(out.modeBTextOnly.llmCalls, 1);
 assert.equal(out.modeBTextOnly.hasInlineImage, false);
+assert.equal(out.modeBTextOnly.thinkingLevel, 'MEDIUM');
+assert.equal(out.modeBTextOnly.maxOutputTokens, 65536);
 assert.equal(out.modeBNoTitleNoLeak.tierHeader, 'user_text');
 assert.equal(out.modeBNoTitleNoLeak.s1Calls, 0);
 assert.ok(out.modeBNoTitleNoLeak.sentPrompt.includes('模式 B 附圖拆書分析'));

@@ -9,10 +9,10 @@ export const GEMINI_MODEL = Object.freeze({
   modalities: Object.freeze(['text', 'image']),
   supportsImages: true,
   maxImages: 3,
-  // 思考檔位集中在此（預設 'MEDIUM'）；gemini-4-hydrogen 僅支援 LOW/MEDIUM/HIGH/XHIGH，嚴禁傳入 'MINIMAL' 或 thinkingBudget
+  // 思考檔位集中在此並鎖定為 'MEDIUM'；嚴禁傳入 'MINIMAL'、thinkingBudget 或降回低思考檔位
   defaultThinking: 'MEDIUM',
   digestThinking: 'MEDIUM',
-  validThinkingLevels: Object.freeze(['LOW', 'MEDIUM', 'HIGH', 'XHIGH']),
+  validThinkingLevels: Object.freeze(['MEDIUM']),
   // 官方單次同步／串流輸出上限為 65536（>= 16384，含思考與正文總量，足夠完整輸出 6 個核心概念＋五步閱讀管線＋2 條蘇格拉底提問）
   maxOutputTokens: 65536,
   digestMaxOutputTokens: 65536,

@@ -431,6 +431,125 @@ def web_mode(b, url, img):
     check(not errors, '網頁版沒有 JavaScript 錯誤' + (('：' + errors[0]) if errors else ''))
     ctx.close()
     client_timeout_check(b, img)
+    vercel_no_downgrade_check(b, img)
+
+
+def vercel_no_downgrade_check(b, img):
+    """Vercel 網域（正式與 Preview）強制直連後端 API，嚴禁因探測失敗或 configured:false 靜默退回 GitHub 版。"""
+    html_text = (ROOT / 'index.html').read_text(encoding='utf-8')
+
+    # 情境 1：reading-dusky.vercel.app 回傳 configured:false（重現 78bb699 Preview 缺環境變數）
+    ctx1 = b.new_context()
+    p1 = ctx1.new_page()
+    err1 = []
+    p1.on('pageerror', lambda e: err1.append(str(e)))
+    post_calls = []
+
+    def h1(route):
+        req = route.request
+        if req.url.endswith('/api/ask'):
+            if req.method == 'GET':
+                return route.fulfill(status=200, content_type='application/json', body=json.dumps({
+                    'app': '睇書記錄', 'configured': False, 'maxImages': 3,
+                    'providers': [], 'model': 'gemini-4-hydrogen', 'modelName': 'Gemini 4 Hydrogen',
+                    'thinkingLevel': 'medium', 'digestThinkingLevel': 'medium',
+                    'maxOutputTokens': 65536, 'region': 'iad1', 'maxDuration': 180,
+                    'serverTimeoutMs': 165000, 'totalBudgetMs': 175000, 'fetchTimeoutMs': 180000,
+                    'digestBatchSize': 4, 'digestGapMs': 15000
+                }))
+            post_calls.append(json.loads(req.post_data or '{}'))
+            return route.fulfill(status=503, content_type='application/json', body=json.dumps({
+                'error': 'not_configured', 'model': 'gemini-4-hydrogen', 'thinkingLevel': 'medium', 'status': 503, 'elapsedMs': 18
+            }))
+        return route.fulfill(status=200, content_type='text/html; charset=utf-8', body=html_text)
+
+    p1.route('https://reading-dusky.vercel.app/**', h1)
+    p1.goto('https://reading-dusky.vercel.app/')
+    p1.wait_for_selector('#notice:not([hidden])')
+    where1 = p1.inner_text('#whereAmI')
+    notice1 = p1.inner_text('#notice')
+    st1 = p1.inner_text('#apiStatus')
+    check('網頁版' in where1 and 'GitHub 版' not in where1 and p1.is_visible('#askBtn') and p1.is_hidden('#copyBtn'), 'Vercel 網域 configured:false 時仍鎖定網頁版，不退回 GitHub 版或複製模式')
+    check('Vercel API 連線異常' in notice1 and 'gemini-4-hydrogen (medium)' in notice1 and 'HTTP：200' in notice1 and '耗時：' in notice1, 'configured:false 時於頂部橫幅如實顯示模型、思考檔位、HTTP 狀態與耗時')
+    check('金鑰或設定錯誤' in st1 and 'gemini-4-hydrogen (medium)' in st1 and 'HTTP：200' in st1 and '耗時：' in st1, 'configured:false 時底部狀態列同步顯示真實錯誤與狀態')
+
+    # 手動拆書分析與手動視覺筆記皆維持直連 API 並顯示真實錯誤，絕不變「複製提問文字」
+    p1.fill('#pass', 'secret')
+    p1.check('#modeB')
+    p1.fill('#screenBook', '測試之書')
+    p1.click('#askBtn')
+    p1.wait_for_function("document.getElementById('say').textContent.includes('HTTP：503')")
+    check(len(post_calls) == 1 and p1.is_hidden('#copyBtn') and '金鑰或設定錯誤' in p1.inner_text('#say'), 'Vercel 網域篩書直連 /api/ask 並回報 HTTP 503，不切回複製模式')
+
+    p1.click('#saveOnlyBtn')
+    p1.wait_for_selector('#dgCard:not([hidden])')
+    check(p1.is_visible('#dgAllBtn'), 'Vercel 網域視覺筆記仍顯示「一鍵生成全部十種」直連按鈕')
+    p1.click('.dg-slide[data-kind=visualnotes] button:has-text("生成")')
+    p1.wait_for_selector('.dg-slide[data-kind=visualnotes] .dg-err')
+    dg_err = p1.inner_text('.dg-slide[data-kind=visualnotes] .dg-err')
+    check(len(post_calls) == 2 and post_calls[-1].get('light') is True and 'HTTP：503' in dg_err and p1.locator('.dg-panel textarea[aria-label="整理答覆"]').count() == 0, 'Vercel 網域手動視覺筆記直連 /api/ask 並顯示真實 503 錯誤，不退回貼上答覆')
+    check(not err1, 'Vercel configured:false 情境無 JS 錯誤')
+    ctx1.close()
+
+    # 情境 2：*.vercel.app Preview 網域 GET /api/ask 回傳 HTTP 503（無 JSON 思考檔位）
+    ctx2 = b.new_context()
+    p2 = ctx2.new_page()
+    err2 = []
+    p2.on('pageerror', lambda e: err2.append(str(e)))
+
+    def h2(route):
+        if route.request.url.endswith('/api/ask'):
+            return route.fulfill(status=503, content_type='text/plain', body='Service Unavailable')
+        return route.fulfill(status=200, content_type='text/html; charset=utf-8', body=html_text)
+
+    p2.route('https://reading-git-preview-test.vercel.app/**', h2)
+    p2.goto('https://reading-git-preview-test.vercel.app/')
+    p2.wait_for_selector('#notice:not([hidden])')
+    where2 = p2.inner_text('#whereAmI')
+    notice2 = p2.inner_text('#notice')
+    st2 = p2.inner_text('#apiStatus')
+    check('網頁版' in where2 and 'GitHub 版' not in where2 and p2.is_visible('#askBtn') and p2.is_hidden('#copyBtn'), 'Preview (*.vercel.app) 探測 503 時仍強制鎖定網頁版，不靜默降級')
+    check('HTTP：503' in notice2 and 'HTTP：503' in st2 and '(low)' not in (where2 + notice2 + st2) and '(medium)' not in (where2 + notice2 + st2), '後端未回傳思考檔位時嚴格不寫死 (low) 或 (medium)')
+    check(not err2, 'Preview 503 情境無 JS 錯誤')
+    ctx2.close()
+
+    # 情境 3：GET /api/ask 網路中斷後，後續 POST /api/ask 成功自動恢復並帶入真實思考檔位
+    ctx3 = b.new_context()
+    p3 = ctx3.new_page()
+    err3 = []
+    p3.on('pageerror', lambda e: err3.append(str(e)))
+
+    def h3(route):
+        req = route.request
+        if req.url.endswith('/api/ask'):
+            if req.method == 'GET':
+                return route.abort('failed')
+            ans = (
+                '測試之書｜測試作者｜辨識把握度：高\n'
+                '【區塊 1：原書視角】\n作者思維：測試。\n書中重點：重點一。\n6 個核心概念：\n1. 概念一\n2. 概念二\n3. 概念三\n4. 概念四\n5. 概念五\n6. 概念六\n'
+                '【區塊 2：以我角度】\n1. Entry Filter：讀。\n2. Comprehension：懂。\n3. Deconstruction：拆。\n4. Reconstruction：組。\n5. Validation Loop：驗。\n'
+                '【區塊 3：蘇格拉底式提問】\n1. 問題一？\n2. 問題二？'
+            )
+            body = '\n'.join([
+                json.dumps({'status': 'thinking', 'model': 'gemini-4-hydrogen', 'thinkingLevel': 'medium'}),
+                json.dumps({'t': ans}),
+                json.dumps({'done': True, 'provider': 'gemini', 'model': 'gemini-4-hydrogen-20261112', 'requestedModel': 'gemini-4-hydrogen', 'thinkingLevel': 'medium', 'status': 200, 'elapsedMs': 420, 'retrieval': 'user_text', 'truncated': False})
+            ]) + '\n'
+            return route.fulfill(status=200, content_type='application/x-ndjson', body=body)
+        return route.fulfill(status=200, content_type='text/html; charset=utf-8', body=html_text)
+
+    p3.route('https://reading-dusky.vercel.app/**', h3)
+    p3.goto('https://reading-dusky.vercel.app/')
+    p3.wait_for_selector('#notice:not([hidden])')
+    check('網頁版' in p3.inner_text('#whereAmI') and 'GitHub 版' not in p3.inner_text('#whereAmI') and 'HTTP：無回應' in p3.inner_text('#apiStatus'), 'Vercel GET 網路中斷時鎖定網頁版並回報 HTTP：無回應')
+    p3.fill('#pass', 'secret')
+    p3.check('#modeB')
+    p3.fill('#screenBook', '測試之書')
+    p3.click('#askBtn')
+    p3.wait_for_function("document.getElementById('records').textContent.includes('答覆來源：Gemini · gemini-4-hydrogen-20261112 (medium) · HTTP 200')")
+    check(p3.is_hidden('#notice') and 'gemini-4-hydrogen (medium)' in p3.inner_text('#whereAmI') and '上次請求成功' in p3.inner_text('#apiStatus'), '後續 POST 成功後自動恢復狀態，答覆來源與頁底同步實際 API 思考檔位 (medium)')
+    check(not err3, 'Vercel 網路中斷後恢復情境無 JS 錯誤')
+    ctx3.close()
 
 
 def client_timeout_check(b, img):
@@ -525,7 +644,7 @@ def api_check():
     done = o['lines'][-1]
     body_text = ''.join(x.get('t', '') for x in o['lines'])
     check(done.get('done') is True and done.get('model') == 'gemini-4-hydrogen-20261112' and done.get('thinkingLevel') == 'medium' and done.get('status') == 200 and isinstance(done.get('elapsedMs'), (int, float)) and '[未驗證—缺來源]' in body_text, 'API：回傳 Gemini 真實 modelVersion、thinkingLevel、status 200 與 elapsedMs')
-    check(o['thinkingLow']['wireLevel'] == 'LOW' and o['thinkingLow']['doneLevel'] == 'low' and o['thinkingMinimalFallback']['wireLevel'] == 'MEDIUM' and o['thinkingMinimalFallback']['doneLevel'] == 'medium', 'API：支援 GEMINI_THINKING=low 覆寫，無效 minimal 安全退回 MEDIUM')
+    check(o['thinkingLowLocked']['getLevel'] == 'medium' and o['thinkingLowLocked']['wireLevel'] == 'MEDIUM' and o['thinkingLowLocked']['doneLevel'] == 'medium' and o['thinkingMinimalFallback']['wireLevel'] == 'MEDIUM' and o['thinkingMinimalFallback']['doneLevel'] == 'medium', 'API：即使 GEMINI_THINKING 設為 low 或 minimal，仍一律鎖定 MEDIUM')
     check(o['lightReq']['thinkingLevel'] == 'MEDIUM' and o['lightReq']['maxOutputTokens'] == 65536 and o['lightReq']['done']['thinkingLevel'] == 'medium', 'API：light 視覺筆記同走 gemini-4-hydrogen (MEDIUM, 65536)')
     check(o['long']['truncated'] is True and o['blocked']['error'] == 'refused' and o['empty']['error'] == 'upstream', 'API：正確區分截短、拒答與空回覆')
     check(o['err429Rpm']['last']['error'] == 'rate_limited' and o['err429Rpm']['llmCalls'] == 1 and '[每分鐘上限]' in o['err429Rpm']['last']['detail'] and o['err429Rpd']['last']['error'] == 'rate_limited' and o['err429Rpd']['llmCalls'] == 1 and '[每日上限]' in o['err429Rpd']['last']['detail'], 'API：429 RPM／RPD 禁用 SDK 內部重試且附清晰提示')
@@ -533,14 +652,14 @@ def api_check():
     check(o['timeout']['last']['error'] == 'server_timeout' and o['timeout']['last']['status'] == 504 and isinstance(o['timeout']['last'].get('elapsedMs'), (int, float)) and 'This operation was aborted' not in str(o['timeout']['last'].get('detail', '')) and o['legacyCalls'] == 0, 'API：後端逾時回報 server_timeout 504 與耗時，零呼叫 OpenRouter／Mistral／Groq')
     sc = o['shortCircuit']
     check(sc['tierHeader'] == 'short_circuit' and sc['llmCalls'] == 0 and all(k in sc['text'] for k in ['辨識把握度：低', '資訊不足／無法確認', '無法確認全書內容', '【區塊 1：原書視角】', '【區塊 2：以我角度】', '【區塊 3：蘇格拉底式提問】', '[未驗證—缺來源]']), 'API：零來源確定性短路不呼叫 LLM 並回傳三大區塊低把握度資訊不足拒答')
-    check(o['userTextBranch']['tierHeader'] == 'user_text' and o['userTextBranch']['s1Calls'] == 0 and '[讀者貼入原文]' in o['userTextBranch']['sentPrompt'], 'API：分流 A 跳過網頁搜尋並標記 [讀者貼入原文]')
+    check(o['userTextBranch']['tierHeader'] == 'user_text' and o['userTextBranch']['s1Calls'] == 0 and o['userTextBranch']['thinkingLevel'] == 'MEDIUM' and o['userTextBranch']['maxOutputTokens'] == 65536 and '[讀者貼入原文]' in o['userTextBranch']['sentPrompt'], 'API：分流 A 跳過網頁搜尋、鎖定 MEDIUM/65536 並標記 [讀者貼入原文]')
     check(o['urlJinaBranch']['tierHeader'] == 'url_jina' and len(o['urlJinaBranch']['jinaPaths']) == 1 and '[已檢索確認]' in o['urlJinaBranch']['sentPrompt'], 'API：分流 B 經 r.jina.ai 擷取正文並標記 [已檢索確認]')
     ec = o['evidenceCompression']
     check(ec['tierHeader'] == 'L0+L1(ddg+jina)' and 1000 < ec['packLength'] <= 3500 and ec['hasVerifiedTag'] and ec['hasRefusalRule'], 'API：Stage 1 證據包去重編號並硬截斷於 3,500 字元內')
     check(o['l0OnlyGate']['tierHeader'] == 'L0' and '僅命中 L0 公共書目底盤' in o['l0OnlyGate']['sentPrompt'], 'API：僅命中 L0 時強制硬拒答')
     check(o['ddgBlockedGraceful'].get('done') is True and o['serperPreferred'].get('retrieval') == 'L0+L1(serper+jina)' and o['l0RichSkipL1']['ddgCalls'] == 0, 'API：DDG 封鎖降級、SERPER 優先與 L0 充足跳過 L1')
     check(o['modeAImageSkip']['tierHeader'] == 'user_text' and o['modeAImageSkip']['s1Calls'] == 0, 'API：模式 A（內文頁圖片）嚴格跳過網頁搜尋')
-    check(o['modeBCoverSerpApi']['tierHeader'] == 'cover+L0+L1(serpapi+jina)' and o['modeBCoverSerpApi']['hasInlineImage'] and o['modeBCoverPromptHint']['tierHeader'] == 'cover+L0+L1(ddg+jina)' and o['modeBTextOnly']['tierHeader'] == 'L0+L1(ddg+jina)' and o['modeBTextOnly']['hasInlineImage'] is False and o['modeBNoTitleNoLeak']['s1Calls'] == 0 and '模式 B 附圖拆書分析' in o['modeBNoTitleNoLeak']['sentPrompt'] and o['modeBL0Gate']['tierHeader'] == 'cover+L0' and '辨識把握度' in o['modeBL0Gate']['sentPrompt'] and o['modeBCoverMissFallback']['llmCalls'] == 1, 'API：模式 B 封面補位、MODE_B_IMAGE_NOTE、L0 把關、純文字拆書、未填不誤搜與零命中保留封面全數通過')
+    check(o['modeBCoverSerpApi']['tierHeader'] == 'cover+L0+L1(serpapi+jina)' and o['modeBCoverSerpApi']['hasInlineImage'] and o['modeBCoverSerpApi']['thinkingLevel'] == 'MEDIUM' and o['modeBCoverSerpApi']['maxOutputTokens'] == 65536 and o['modeBCoverPromptHint']['tierHeader'] == 'cover+L0+L1(ddg+jina)' and o['modeBTextOnly']['tierHeader'] == 'L0+L1(ddg+jina)' and o['modeBTextOnly']['hasInlineImage'] is False and o['modeBTextOnly']['thinkingLevel'] == 'MEDIUM' and o['modeBTextOnly']['maxOutputTokens'] == 65536 and o['modeBNoTitleNoLeak']['s1Calls'] == 0 and '模式 B 附圖拆書分析' in o['modeBNoTitleNoLeak']['sentPrompt'] and o['modeBL0Gate']['tierHeader'] == 'cover+L0' and '辨識把握度' in o['modeBL0Gate']['sentPrompt'] and o['modeBCoverMissFallback']['llmCalls'] == 1, 'API：模式 B 封面補位、純文字拆書皆鎖定 MEDIUM/65536，MODE_B_IMAGE_NOTE、L0 把關與零命中保留封面全數通過')
 
 if __name__ == '__main__':
     main()

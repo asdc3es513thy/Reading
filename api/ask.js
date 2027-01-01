@@ -47,6 +47,11 @@ class ProviderError extends Error {
 const short = m => String(m || '').replace(/\s+/g, ' ').slice(0, 280);
 const normDash = s => String(s || '').replace(/\[未驗證[—\-–―]+缺來源\]/g, '[未驗證—缺來源]');
 const httpStatusOf = e => (e && typeof e.status === 'number' && e.status > 0) ? e.status : 0;
+function resolveApiThinking(light = false) {
+  const level = resolveThinkingLevel(process.env.GEMINI_THINKING, light);
+  const apiLevel = (ThinkingLevel && ThinkingLevel[level]) || level;
+  return {apiLevel, displayLevel: String(apiLevel).toLowerCase()};
+}
 
 export function GET() {
   return json(200, {
@@ -56,8 +61,8 @@ export function GET() {
     providers: hasEnv('GEMINI_API_KEY') ? [GEMINI_MODEL.provider] : [],
     model: GEMINI_MODEL.id,
     modelName: GEMINI_MODEL.label,
-    thinkingLevel: resolveThinkingLevel(process.env.GEMINI_THINKING, false).toLowerCase(),
-    digestThinkingLevel: resolveThinkingLevel(process.env.GEMINI_THINKING, true).toLowerCase(),
+    thinkingLevel: resolveApiThinking(false).displayLevel,
+    digestThinkingLevel: resolveApiThinking(true).displayLevel,
     maxOutputTokens: GEMINI_MODEL.maxOutputTokens,
     region: VERCEL_REGION,
     maxDuration,
@@ -73,9 +78,9 @@ export async function POST(request) {
   const reqStarted = Date.now();
   const elapsedMs = () => Math.max(0, Date.now() - reqStarted);
   const reqDeadline = reqStarted + (Number(process.env.TOTAL_BUDGET_MS) || TOTAL_BUDGET_MS);
-  const defaultLevelLower = resolveThinkingLevel(process.env.GEMINI_THINKING, false).toLowerCase();
+  const defaultThinking = resolveApiThinking(false);
   const earlyErr = (status, error, extra = {}) => json(status, {
-    error, model: GEMINI_MODEL.id, thinkingLevel: defaultLevelLower, status, elapsedMs: elapsedMs(), ...extra
+    error, model: GEMINI_MODEL.id, thinkingLevel: defaultThinking.displayLevel, status, elapsedMs: elapsedMs(), ...extra
   });
   if (!configured()) return earlyErr(503, 'not_configured');
   let body;
@@ -92,8 +97,9 @@ export async function POST(request) {
   const search = body.search === true, light = body.light === true;
   const reqMode = typeof body.mode === 'string' ? body.mode.trim().toUpperCase() : '';
   const requestedModel = typeof body.model === 'string' ? body.model.trim() : '';
-  const appliedLevel = resolveThinkingLevel(process.env.GEMINI_THINKING, light);
-  const levelLower = appliedLevel.toLowerCase();
+  const reqThinking = resolveApiThinking(light);
+  const appliedLevel = reqThinking.apiLevel;
+  const levelLower = reqThinking.displayLevel;
 
   // 嚴格驗證模型（單一引擎 gemini-4-hydrogen；封鎖中國 AI、OpenRouter／NVIDIA／Mistral／Gemma 與 :free 模型）
   if (requestedModel) {
@@ -220,6 +226,7 @@ export async function POST(request) {
         }
         const rem = Math.max(2500, reqDeadline - Date.now());
         opened = await openGemini(images, stage2Prompt, streamAbort.signal, light, rem, appliedLevel);
+        const sentThinkingLevel = opened.thinkingLevel;
         for await (const ev of opened.events) {
           if (closed) break;
           if (!ev) continue;
@@ -227,19 +234,19 @@ export async function POST(request) {
           else if (ev.end) {
             const resolvedModel = ev.model || opened.model || GEMINI_MODEL.id;
             if (ev.refused) {
-              send({error: 'refused', detail: `${resolvedModel} 內容遭安全過濾`, model: resolvedModel, thinkingLevel: levelLower, status: 200, elapsedMs: elapsedMs(), retrieval: s1.tier});
+              send({error: 'refused', detail: `${resolvedModel} 內容遭安全過濾`, model: resolvedModel, thinkingLevel: sentThinkingLevel, status: 200, elapsedMs: elapsedMs(), retrieval: s1.tier});
             } else {
               const mergedSources = dedupeSources([...(s1.sources || []), ...(ev.sources || [])]);
               const doneElapsed = elapsedMs();
               send({
                 done: true, truncated: !!ev.truncated, stop: ev.stop || '',
                 sources: mergedSources, provider: GEMINI_MODEL.provider, model: resolvedModel,
-                requestedModel: GEMINI_MODEL.id, thinkingLevel: levelLower,
+                requestedModel: GEMINI_MODEL.id, thinkingLevel: sentThinkingLevel,
                 status: 200, elapsedMs: doneElapsed,
                 retrieval: s1.tier, skipped: [],
                 debug: {
                   retrieval: s1.tier, provider: GEMINI_MODEL.provider, model: resolvedModel,
-                  requestedModel: GEMINI_MODEL.id, thinkingLevel: levelLower,
+                  requestedModel: GEMINI_MODEL.id, thinkingLevel: sentThinkingLevel,
                   status: 200, elapsedMs: doneElapsed,
                   maxOutputTokens: light ? GEMINI_MODEL.digestMaxOutputTokens : GEMINI_MODEL.maxOutputTokens,
                   evidenceChars: s1.evidenceBlock ? s1.evidenceBlock.length : 0
@@ -916,13 +923,12 @@ async function openGemini(images, prompt, outerSignal, light, remMs, appliedLeve
   if (process.env.GEMINI_BASE_URL) httpOptions.baseUrl = process.env.GEMINI_BASE_URL;
   const ai = new GoogleGenAI({apiKey: process.env.GEMINI_API_KEY.trim(), httpOptions});
   const parts = [...images.map(im => ({inlineData: {mimeType: im.type, data: im.data}})), {text: prompt}];
-  const level = appliedLevel || resolveThinkingLevel(process.env.GEMINI_THINKING, light);
-  const thinkingLevel = (ThinkingLevel && ThinkingLevel[level]) || level;
+  const thinkingLevel = appliedLevel || resolveApiThinking(light).apiLevel;
   const maxOutputTokens = light ? GEMINI_MODEL.digestMaxOutputTokens : GEMINI_MODEL.maxOutputTokens;
   const baseTimeout = Number(process.env.PROVIDER_TIMEOUT_MS) || GEMINI_TIMEOUT_MS;
   const timeoutMs = remMs ? Math.min(baseTimeout, remMs) : baseTimeout;
   const model = GEMINI_MODEL.id;
-  // gemini-4-hydrogen 僅支援 thinkingLevel（LOW/MEDIUM/HIGH/XHIGH）；不可傳 thinkingBudget、temperature、topP、topK 或 candidateCount
+  // gemini-4-hydrogen 鎖定 thinkingLevel: "MEDIUM"；不可傳 thinkingBudget、MINIMAL、temperature、topP、topK 或 candidateCount
   const config = {maxOutputTokens, thinkingConfig: {thinkingLevel}};
 
   const {signal, cleanup} = makeScopedSignal(timeoutMs, outerSignal);
@@ -937,7 +943,7 @@ async function openGemini(images, prompt, outerSignal, light, remMs, appliedLeve
     return {
       name: GEMINI_MODEL.provider,
       model,
-      thinkingLevel: level.toLowerCase(),
+      thinkingLevel: String(config.thinkingConfig.thinkingLevel).toLowerCase(),
       cleanup: safeCleanup,
       events: geminiEvents(res, model, safeCleanup, signal, outerSignal, timeoutMs)
     };

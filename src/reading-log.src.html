@@ -505,7 +505,7 @@ const CLAUDE_URL = 'https://claude.ai/artifact/BpatGZuPqyWHMYNGSt6ksF', PAGES_UR
 const DRAFT_KEY = 'reading-log:draft-note';
 const S = {entries: [], cards: [], sessions: [], flip: null, db: null, sample: null, assets: null, downloads: null, local: false,
   maxImg: 0, files: [], prevUrls: [], busy: false, ctl: null, open: {}, le: false, lc: false, ls: false,
-  web: false, lastReq: null, recsBusy: false, recsTried: false,
+  web: false, apiReady: false, lastReq: null, recsBusy: false, recsTried: false,
   goalLoaded: false, defsLoaded: false, calmTouched: false, form: null, cfBusy: false,
   reveal: {}, rdraft: {}, vdraft: {}, paste: {}, digests: [], dig: {}, digBusy: null, dgCtl: null};
 
@@ -960,7 +960,7 @@ function fmtModelTag(model, level){
 function errCopy(code){
   switch (code) {
     case 'not_granted': case 'sampling_disabled': case 'not_declared': case 'capability_disabled': case 'capability_removed':
-      $('askBtn').hidden = true; $('copyBtn').hidden = false;
+      if (!S.web) { $('askBtn').hidden = true; $('copyBtn').hidden = false; }
       return '這個頁面未獲准使用 Claude。可改按「複製提問文字並儲存」，到 Claude 對話取得答覆。';
     case 'rate_limited': return '目前觸發 Gemini 免費每分鐘／每日上限，請稍後再試（未自動切換其他模型）；可以先按「只儲存」。';
     case 'region_blocked': return '目前伺服器區域無法存取 Gemini API，請確認 Vercel 執行區域為美國 iad1（未自動切換其他模型）。';
@@ -1004,7 +1004,7 @@ function fmtErrMsg(e){
   if (!S.web || code === 'no_pass') {
     return base + '（錯誤代碼：' + (code || ('script：' + String((e && e.message) || e).slice(0, 120))) + (e && e.detail ? '；' + e.detail : '') + '）';
   }
-  const model = fmtModelTag((e && e.model) || S.model || 'gemini-4-hydrogen', (e && e.thinkingLevel) || S.thinkingLevel || 'medium');
+  const model = fmtModelTag((e && e.model) || S.model || 'gemini-4-hydrogen', (e && e.thinkingLevel) || S.thinkingLevel || '');
   const httpText = (e && e.status) ? String(e.status) : '無回應';
   const secText = (e && typeof e.elapsedMs === 'number') ? (e.elapsedMs / 1000).toFixed(1) + ' 秒' : '未知';
   const detail = e && e.detail ? String(e.detail) : (!code && e && e.message ? String(e.message).slice(0, 120) : '');
@@ -1044,7 +1044,7 @@ async function submit(withAnswer){
   const blobs = await Promise.all(S.files.map(shrink));
   const rec = draftRecord(mode, note);
   if (screenBook) rec.bookTitle = cleanScreenTitle(screenBook);
-  const usedLabel = fmtModelTag(S.model || 'gemini-4-hydrogen', S.thinkingLevel || 'medium');
+  const usedLabel = fmtModelTag(S.model || 'gemini-4-hydrogen', S.thinkingLevel || '');
   if (withAnswer) {
     $('live').hidden = false; $('liveText').textContent = S.web ? (usedLabel + ' 思考中…串流輸出中，可隨時按「停止」取消。') : '思考中…通常需要十多秒至一分鐘。';
     S.ctl = new AbortController();
@@ -2040,7 +2040,7 @@ function digestSlide(bk, kind, st){
     } catch (e) { st.err = fmtErrMsg(e); }
     S.digBusy = null; renderRecords();
   };
-  if (busy) { const p = el('p', 'answer dg-live', st.live || (S.web ? fmtModelTag(S.model || 'gemini-4-hydrogen', S.digestThinkingLevel || S.thinkingLevel || 'medium') + ' 整理中…串流輸出中。' : '整理中…通常需要半分鐘至兩分鐘。')); sl.append(p); return sl; }
+  if (busy) { const p = el('p', 'answer dg-live', st.live || (S.web ? fmtModelTag(S.model || 'gemini-4-hydrogen', S.digestThinkingLevel || S.thinkingLevel || '') + ' 整理中…串流輸出中。' : '整理中…通常需要半分鐘至兩分鐘。')); sl.append(p); return sl; }
   if (st.err && st.kind === kind) {
     sl.append(el('p', 'msg dg-err', st.err));
     if (st.bad) { const dd = el('details', 'opt'); dd.append(el('summary', null, '看 AI 的原文'), el('p', 'answer', st.bad)); sl.append(dd); }
@@ -2613,6 +2613,13 @@ function route(){
 function renderAll(){ renderComposer(); renderRecords(); renderCards(); renderPractice(); }
 /* ---------- web answers: same-site /api/ask (Vercel: Google official Gemini 4 Hydrogen), used only outside Claude ---------- */
 const PASS_KEY = 'reading-log:api-pass';
+function isVercelHost(){
+  const h = (typeof location !== 'undefined' && location.hostname ? location.hostname : '').toLowerCase();
+  return h === 'reading-dusky.vercel.app' || h.endsWith('.vercel.app');
+}
+function apiEndpoint(){
+  return isVercelHost() ? '/api/ask' : 'api/ask';
+}
 function remoteSample(max){
   const ask = async (prompt, opts = {}) => {
     const pass = $('pass').value.trim();
@@ -2624,7 +2631,7 @@ function remoteSample(max){
       images.push({type: (b.type || 'image/jpeg'), data: u.slice(i + 1)});
     }
     const fallbackModel = S.model || 'gemini-4-hydrogen';
-    const fallbackLevel = opts.light ? (S.digestThinkingLevel || S.thinkingLevel || 'medium') : (S.thinkingLevel || 'medium');
+    const fallbackLevel = opts.light ? (S.digestThinkingLevel || S.thinkingLevel || '') : (S.thinkingLevel || '');
     const timeoutMs = typeof S.fetchTimeoutMs === 'number' ? S.fetchTimeoutMs : 180000;
     const startedAt = Date.now();
     const hasNativeTimeout = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' && typeof AbortSignal.any === 'function';
@@ -2662,9 +2669,10 @@ function remoteSample(max){
     try {
       let r;
       try {
-        r = await fetch('api/ask', {
+        r = await fetch(apiEndpoint(), {
           method: 'POST',
           headers: {'content-type': 'application/json'},
+          credentials: 'same-origin',
           body: JSON.stringify({prompt, images, pass, search: !!opts.search, light: !!opts.light, ...(opts.mode ? {mode: opts.mode} : {}), ...(opts.query ? {query: String(opts.query)} : {})}),
           ...(reqSignal ? {signal: reqSignal} : {})
         });
@@ -2677,7 +2685,7 @@ function remoteSample(max){
       if (!r.ok) {
         let j = {};
         try { j = (await r.json()) || {}; } catch (e) {}
-        const c = j.error || (r.status === 504 || r.status === 408 ? 'server_timeout' : r.status === 429 ? 'rate_limited' : 'upstream');
+        const c = j.error || (r.status === 504 || r.status === 408 ? 'server_timeout' : r.status === 429 ? 'rate_limited' : r.status === 503 ? 'not_configured' : 'upstream');
         if (c === 'bad_pass') store(PASS_KEY, '');
         throw failReq({
           code: c,
@@ -2689,18 +2697,26 @@ function remoteSample(max){
         });
       }
       const rd = r.body.getReader(), dec = new TextDecoder();
-      let buf = '', text = '', end = null;
+      let buf = '', text = '', end = null, streamLevel = fallbackLevel, streamModel = fallbackModel;
       const line = l => {
         if (!l.trim()) return;
         const o = JSON.parse(l);
-        if (!o.error && !o.t && !o.done && typeof o.status === 'string') return;
+        if (!o.error && !o.t && !o.done && typeof o.status === 'string') {
+          if (o.thinkingLevel) streamLevel = o.thinkingLevel;
+          if (o.model) streamModel = o.model;
+          if (o.thinkingLevel || o.model) {
+            S.lastReq = {pending: true, model: streamModel, thinkingLevel: streamLevel};
+            renderApiStatus();
+          }
+          return;
+        }
         if (o.t) { text += o.t; if (opts.onText) opts.onText({text}); }
         else if (o.error) {
           throw failReq({
             code: o.error,
             detail: o.detail || '',
-            model: o.model || fallbackModel,
-            thinkingLevel: o.thinkingLevel || fallbackLevel,
+            model: o.model || streamModel,
+            thinkingLevel: o.thinkingLevel || streamLevel,
             status: typeof o.status === 'number' ? o.status : 0,
             elapsedMs: typeof o.elapsedMs === 'number' ? o.elapsedMs : (Date.now() - startedAt),
             text
@@ -2719,17 +2735,26 @@ function remoteSample(max){
         line(buf);
       } catch (e) {
         if (e && e.code) throw e;
-        if (isClientTimeout(e)) throw failReq({code: 'client_timeout', model: fallbackModel, thinkingLevel: fallbackLevel, status: 0, elapsedMs: Date.now() - startedAt, detail: timeoutDetail(), text});
-        if (opts.signal && opts.signal.aborted) throw failReq({code: 'cancelled', model: fallbackModel, thinkingLevel: fallbackLevel, status: 0, elapsedMs: Date.now() - startedAt, text});
-        if (e && e.name === 'AbortError') throw failReq({code: 'cancelled', model: fallbackModel, thinkingLevel: fallbackLevel, status: 0, elapsedMs: Date.now() - startedAt, text});
-        throw failReq({code: 'network', model: fallbackModel, thinkingLevel: fallbackLevel, status: r.status || 0, elapsedMs: Date.now() - startedAt, detail: String((e && e.message) || '串流中斷').slice(0, 160), text});
+        if (isClientTimeout(e)) throw failReq({code: 'client_timeout', model: streamModel, thinkingLevel: streamLevel, status: 0, elapsedMs: Date.now() - startedAt, detail: timeoutDetail(), text});
+        if (opts.signal && opts.signal.aborted) throw failReq({code: 'cancelled', model: streamModel, thinkingLevel: streamLevel, status: 0, elapsedMs: Date.now() - startedAt, text});
+        if (e && e.name === 'AbortError') throw failReq({code: 'cancelled', model: streamModel, thinkingLevel: streamLevel, status: 0, elapsedMs: Date.now() - startedAt, text});
+        throw failReq({code: 'network', model: streamModel, thinkingLevel: streamLevel, status: r.status || 0, elapsedMs: Date.now() - startedAt, detail: String((e && e.message) || '串流中斷').slice(0, 160), text});
       }
-      if (!end) throw failReq({code: 'network', model: fallbackModel, thinkingLevel: fallbackLevel, status: r.status || 0, elapsedMs: Date.now() - startedAt, detail: '串流未完整結束', text});
-      if (!text.trim()) throw failReq({code: 'empty', model: end.model || fallbackModel, thinkingLevel: end.thinkingLevel || fallbackLevel, status: typeof end.status === 'number' ? end.status : (r.status || 200), elapsedMs: typeof end.elapsedMs === 'number' ? end.elapsedMs : (Date.now() - startedAt), detail: end.model || end.provider || ''});
-      const actualModel = end.model || fallbackModel;
-      const lv = end.thinkingLevel || fallbackLevel;
+      if (!end) throw failReq({code: 'network', model: streamModel, thinkingLevel: streamLevel, status: r.status || 0, elapsedMs: Date.now() - startedAt, detail: '串流未完整結束', text});
+      if (!text.trim()) throw failReq({code: 'empty', model: end.model || streamModel, thinkingLevel: end.thinkingLevel || streamLevel, status: typeof end.status === 'number' ? end.status : (r.status || 200), elapsedMs: typeof end.elapsedMs === 'number' ? end.elapsedMs : (Date.now() - startedAt), detail: end.model || end.provider || ''});
+      const actualModel = end.model || streamModel;
+      const lv = end.thinkingLevel || streamLevel;
       const httpStatus = typeof end.status === 'number' ? end.status : (r.status || 200);
       const elapsedMs = typeof end.elapsedMs === 'number' ? end.elapsedMs : (Date.now() - startedAt);
+      if (lv) {
+        if (opts.light) S.digestThinkingLevel = lv;
+        if (!S.thinkingLevel || !opts.light) S.thinkingLevel = lv;
+      }
+      if (!S.apiReady) {
+        S.apiReady = true;
+        renderWhere(false, {model: S.model || 'gemini-4-hydrogen', modelName: S.modelName || 'Gemini 4 Hydrogen', thinkingLevel: S.thinkingLevel});
+        if ($('notice').textContent.indexOf('Vercel API 連線異常') === 0) notice('');
+      }
       S.lastReq = {ok: true, model: actualModel, thinkingLevel: lv, status: httpStatus, elapsedMs};
       renderApiStatus();
       const modelTag = actualModel === 'short_circuit' ? actualModel : fmtModelTag(actualModel, lv);
@@ -2800,12 +2825,54 @@ async function loadRecs(auto){
 }
 $('recsBtn').onclick = () => loadRecs(false);
 async function detectApi(){
+  const startedAt = Date.now(), url = apiEndpoint(), timeoutMs = 15000;
+  const hasNativeTimeout = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function';
+  let ctl = null, timer = null, timedOut = false, sig;
+  if (hasNativeTimeout) sig = AbortSignal.timeout(timeoutMs);
+  else { ctl = new AbortController(); timer = setTimeout(() => { timedOut = true; ctl.abort(); }, timeoutMs); sig = ctl.signal; }
   try {
-    const r = await fetch('api/ask', {headers: {accept: 'application/json'}});
-    if (!r.ok) return null;
-    const c = await r.json();
-    return c && c.app === '睇書記錄' && c.configured ? c : null;
-  } catch (e) { return null; }
+    const r = await fetch(url, {headers: {accept: 'application/json'}, credentials: 'same-origin', signal: sig});
+    const elapsedMs = Date.now() - startedAt;
+    let c = null, parseErr = false;
+    try { c = await r.json(); } catch (e) { parseErr = true; }
+    if (!r.ok) {
+      const code = (c && c.error) || (r.status === 504 || r.status === 408 ? 'server_timeout' : r.status === 429 ? 'rate_limited' : r.status === 503 ? 'not_configured' : 'upstream');
+      return {
+        ok: false, configured: false, data: c,
+        code, status: r.status, elapsedMs,
+        model: (c && c.model) || '', thinkingLevel: (c && c.thinkingLevel) || '',
+        detail: (c && c.detail) || ('探測 ' + url + ' 回傳 HTTP ' + r.status)
+      };
+    }
+    if (parseErr || !c || c.app !== '睇書記錄') {
+      return {
+        ok: false, configured: false, data: null,
+        code: 'upstream', status: r.status, elapsedMs,
+        model: '', thinkingLevel: '',
+        detail: '探測 ' + url + ' 未回傳有效 JSON 設定（可能遭 Vercel 預覽權限頁或代理攔截）'
+      };
+    }
+    if (!c.configured) {
+      return {
+        ok: true, configured: false, data: c,
+        code: 'not_configured', status: r.status, elapsedMs,
+        model: c.model || '', thinkingLevel: c.thinkingLevel || '',
+        detail: '後端 ' + url + ' 回報 configured=false（請在 Vercel Settings > Environment Variables 為此環境（Production／Preview）設定 GEMINI_API_KEY 與 APP_PASSCODE 後重新部署）'
+      };
+    }
+    return {ok: true, configured: true, data: c, code: '', status: r.status, elapsedMs, model: c.model || '', thinkingLevel: c.thinkingLevel || '', detail: ''};
+  } catch (e) {
+    const elapsedMs = Date.now() - startedAt;
+    const isTo = timedOut || (e && e.name === 'TimeoutError');
+    return {
+      ok: false, configured: false, data: null,
+      code: isTo ? 'client_timeout' : 'network', status: 0, elapsedMs,
+      model: '', thinkingLevel: '',
+      detail: isTo ? ('探測 ' + url + ' 逾時（超過 ' + Math.round(timeoutMs / 1000) + ' 秒）') : String((e && e.message) || ('無法連線至 ' + url)).slice(0, 160)
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 const ENGINE = {gemini: 'Gemini', none: '事實閘門短路'};
 function renderApiStatus(){
@@ -2815,7 +2882,7 @@ function renderApiStatus(){
   p.hidden = false;
   const r = S.lastReq;
   if (!r) {
-    const tag = fmtModelTag(S.model || 'gemini-4-hydrogen', S.thinkingLevel || 'medium');
+    const tag = fmtModelTag(S.model || 'gemini-4-hydrogen', S.thinkingLevel || '');
     const srvSec = Math.round((S.serverTimeoutMs || 165000) / 1000);
     const cliSec = Math.round((S.fetchTimeoutMs || 180000) / 1000);
     p.replaceChildren('底部狀態列：模型 ' + tag + '｜區域：' + (S.region || 'iad1') + '｜逾時：後端 ' + srvSec + ' 秒／前端 ' + cliSec + ' 秒｜HTTP：尚無請求｜耗時：—');
@@ -2835,10 +2902,11 @@ function renderWhere(inClaude, web){
   a.target = '_blank'; a.rel = 'noopener';
   if (web) {
     const label = web.modelName || 'Gemini 4 Hydrogen';
-    const lv = web.thinkingLevel || 'medium';
+    const lv = web.thinkingLevel || '';
     const modelTag = fmtModelTag(web.model || 'gemini-4-hydrogen', lv);
+    const lvText = lv ? '｜思考檔位 ' + lv : '｜思考檔位待後端回報';
     a.href = CLAUDE_URL; a.textContent = '打開 Claude 版';
-    p.replaceChildren('你正在用網頁版：上載後經本網站取得 AI 答覆（單一引擎 Google 官方 ' + label + ' · ' + modelTag + '｜思考檔位 ' + lv + '，不自動切換其他模型），記錄只存在這部裝置的瀏覽器。', ' ', a);
+    p.replaceChildren('你正在用網頁版：上載後經本網站取得 AI 答覆（單一引擎 Google 官方 ' + label + ' · ' + modelTag + lvText + '，不自動切換其他模型），記錄只存在這部裝置的瀏覽器。', ' ', a);
   }
   else if (inClaude) {
     a.href = PAGES_URL; a.textContent = '打開 GitHub 版（備用）';
@@ -2851,14 +2919,20 @@ function renderWhere(inClaude, web){
 }
 async function start(){
   const inClaude = !!(window.claude && window.claude.use);
-  renderWhere(inClaude);
+  const vercelHost = !inClaude && isVercelHost();
+  renderWhere(inClaude, vercelHost ? {model: 'gemini-4-hydrogen', modelName: 'Gemini 4 Hydrogen', thinkingLevel: ''} : null);
   const use = n => inClaude ? window.claude.use(n).catch(() => null) : Promise.resolve(null);
-  const [db, claudeSample, assets, downloads, api] = await Promise.all([use('db'), use('sample'), use('assets'), use('downloads'), inClaude ? null : detectApi()]);
-  const sample = claudeSample || (api ? remoteSample(Math.max(1, Math.min(api.maxImages || 3, 3))) : null);
-  if (api) {
+  const [db, claudeSample, assets, downloads, probe] = await Promise.all([use('db'), use('sample'), use('assets'), use('downloads'), inClaude ? null : detectApi()]);
+  const hasOurApi = !!(probe && probe.data && probe.data.app === '睇書記錄');
+  const forceWeb = !inClaude && !claudeSample && (vercelHost || hasOurApi);
+  const api = hasOurApi ? probe.data : (forceWeb ? {model: 'gemini-4-hydrogen', modelName: 'Gemini 4 Hydrogen', thinkingLevel: '', digestThinkingLevel: '', maxImages: 3, region: 'iad1', maxDuration: 180, serverTimeoutMs: 165000, fetchTimeoutMs: 180000, digestBatchSize: 4, digestGapMs: 15000} : null);
+  const sample = claudeSample || (forceWeb ? remoteSample(Math.max(1, Math.min((api && api.maxImages) || 3, 3))) : null);
+  S.web = forceWeb;
+  S.apiReady = !!(forceWeb && probe && probe.ok && probe.configured);
+  if (forceWeb && api) {
     S.model = api.model || 'gemini-4-hydrogen';
     S.modelName = api.modelName || 'Gemini 4 Hydrogen';
-    S.thinkingLevel = api.thinkingLevel || 'medium';
+    S.thinkingLevel = api.thinkingLevel || '';
     S.digestThinkingLevel = api.digestThinkingLevel || S.thinkingLevel;
     S.region = api.region || 'iad1';
     S.maxDuration = Number(api.maxDuration) || 180;
@@ -2867,9 +2941,18 @@ async function start(){
     S.digestGapMs = Math.max(0, Number(api.digestGapMs ?? 15000));
     S.fetchTimeoutMs = Math.max(0, Number(api.fetchTimeoutMs ?? 180000));
     $('passWrap').hidden = false; $('pass').value = load(PASS_KEY); renderWhere(false, api);
+    $('recsCard').hidden = false; renderRecs();
+    if (!S.apiReady && probe) {
+      S.lastReq = {
+        ok: false, code: probe.code || 'upstream',
+        model: probe.model || S.model,
+        thinkingLevel: probe.thinkingLevel || S.thinkingLevel,
+        status: probe.status || 0,
+        elapsedMs: probe.elapsedMs
+      };
+    }
+    renderApiStatus();
   }
-  S.web = !!api && !claudeSample;
-  if (S.web) { $('recsCard').hidden = false; renderRecs(); renderApiStatus(); }
   S.sample = sample; S.downloads = downloads;
   if (db) { S.db = db; S.assets = assets; }
   else if (!inClaude && window.indexedDB) {
@@ -2890,6 +2973,16 @@ async function start(){
     const caps = await sample.limits().catch(() => null);
     S.maxImg = caps && caps.images ? caps.images.maxCount : 0;
     if (!S.maxImg) notice('這個畫面未能把相片交給 Claude，答覆只會根據你輸入的文字。');
+    if (S.web && !S.apiReady && probe) {
+      notice('Vercel API 連線異常（已鎖定 Vercel 後端模式，未靜默切換為 GitHub 版）：' + fmtErrMsg({
+        code: probe.code || 'upstream',
+        model: probe.model || S.model,
+        thinkingLevel: probe.thinkingLevel || S.thinkingLevel,
+        status: probe.status || 0,
+        elapsedMs: probe.elapsedMs,
+        detail: probe.detail || ''
+      }));
+    }
   }
   if (!S.local && !downloads) $('backupHint').textContent = '這個畫面不能下載檔案，只可匯入備份。';
   const timer = setTimeout(() => { if (!S.le || !S.lc) notice('暫時未能讀取記錄，連線恢復後會自動顯示。'); }, 10000);
@@ -2897,7 +2990,7 @@ async function start(){
   const dead = () => { S.le = S.lc = S.ls = true; clearTimeout(timer); renderAll(); notice('記錄庫連線已中斷，請重新打開這個頁面。'); };
   S.db.collection('entries').onSnapshot(s => {
     S.entries = newestFirst(s.docs.map(d => ({id: d.id, ...d.data()}))); S.le = true; loaded();
-    if (S.web && !S.recsTried) { S.recsTried = true; loadRecs(true); }
+    if (S.web && S.apiReady && !S.recsTried) { S.recsTried = true; loadRecs(true); }
     renderRecords(); renderCards(); renderPractice(); renderComposer();
   }, dead);
   S.db.collection('cards').onSnapshot(s => {

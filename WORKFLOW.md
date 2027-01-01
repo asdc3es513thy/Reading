@@ -27,7 +27,7 @@
 2. **Vercel 加環境變數**：專案 → Settings → Environment Variables（手機版在「☰」選單內），類型揀 Secret：
    - `GEMINI_API_KEY`：Google Gemini API 金鑰
    - `APP_PASSCODE`：自訂通行碼（大細楷有分，記住它）
-   - 環境揀 **Production** → Save
+   - 環境揀 **Production**（若需於分支 Preview 預覽網址測試，亦請一併勾選 **Preview**）→ Save
 3. **重新部署**：Deployments → 最新一個 → ⋯ → Redeploy，等到 Ready。
 4. **檢查**：打開 `你的網址/api/ask`，見到 `"configured":true`、`"model":"gemini-4-hydrogen"`、`"thinkingLevel":"medium"`、`"region":"iad1"` 及 `"maxDuration":180` 即成功。
 5. **在頁面輸入通行碼**：主頁「通行碼」欄輸入一次，之後會記住。
@@ -36,7 +36,7 @@
 
 | 變數 | 作用 | 預設 |
 |---|---|---|
-| `GEMINI_THINKING` | 覆寫思考檔位（僅接受 `low`／`medium`／`high`／`xhigh`） | `medium` |
+| `GEMINI_THINKING` | 已鎖定為 `medium`（殘留舊值或 `minimal` 一律自動鎖回 `medium`） | `medium` |
 
 ---
 
