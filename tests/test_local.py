@@ -64,7 +64,7 @@ def main():
         page.click('#copyBtn')
         page.wait_for_function("document.querySelectorAll('#records article').length >= 2 || document.getElementById('records').textContent.includes('2')")
         clip = page.evaluate('navigator.clipboard.readText()')
-        check(all(k in clip for k in ['【區塊 1：原書視角】', '【區塊 2：以我角度】', '【區塊 3：蘇格拉底式提問】', '6 個核心概念', 'Entry Filter', 'Validation Loop', '無法確認全書內容']), '拆書提問含三大區塊、6 個核心概念、五步管線與防幻覺閘門')
+        check(all(k in clip for k in ['【區塊 1：原書視角】', '【區塊 2：以我角度】', '【區塊 3：蘇格拉底式提問】', '6 個核心概念', 'Entry Filter', 'Validation Loop', '資訊不足／無法確認', '無法確認全書內容']), '拆書提問含三大區塊、6 個核心概念、五步管線與防幻覺閘門')
 
 
         # 全書整理（複製模式）：複製提問、貼上答覆
@@ -135,11 +135,11 @@ DG_BODY = '題：測試\n節：甲｜說明\n點：一\n連：甲 → 乙｜導�
 
 
 def web_mode(b, url, img):
-    """Vercel 網頁版：/api/ask 存在時，使用 Google 官方 Gemini 4 Hydrogen 單一引擎。"""
+    """Vercel 網頁版：/api/ask 存在時，使用 Google 官方 Gemini 4 Hydrogen 單一引擎（預設思考檔位 medium）。"""
     import time
     MODEL = 'gemini-4-hydrogen'
     MODEL_VER = 'gemini-4-hydrogen-20261112'
-    MODEL_TAG = MODEL_VER + ' (low)'
+    MODEL_TAG = MODEL_VER + ' (medium)'
     calls = []
     dg_events = []
 
@@ -150,36 +150,39 @@ def web_mode(b, url, img):
                 'app': '睇書記錄', 'configured': True, 'maxImages': 3,
                 'providers': ['gemini'],
                 'model': MODEL, 'modelName': 'Gemini 4 Hydrogen',
-                'thinkingLevel': 'low', 'digestThinkingLevel': 'low',
-                'region': 'iad1', 'maxDuration': 200, 'serverTimeoutMs': 180000, 'fetchTimeoutMs': 185000,
+                'thinkingLevel': 'medium', 'digestThinkingLevel': 'medium',
+                'maxOutputTokens': 65536,
+                'region': 'iad1', 'maxDuration': 180, 'serverTimeoutMs': 165000, 'totalBudgetMs': 175000, 'fetchTimeoutMs': 180000,
                 'digestBatchSize': 4, 'digestGapMs': 80
             }))
         body = json.loads(r.post_data)
         calls.append(body)
         if body.get('pass') != 'secret':
-            return route.fulfill(status=401, content_type='application/json', body='{"error":"bad_pass"}')
+            return route.fulfill(status=401, content_type='application/json', body=json.dumps({
+                'error': 'bad_pass', 'model': MODEL, 'thinkingLevel': 'medium', 'status': 401, 'elapsedMs': 5
+            }))
         if STATE.get('err') == 'rate_limited':
             return route.fulfill(status=200, content_type='application/x-ndjson', body=json.dumps({
                 'error': 'rate_limited', 'detail': MODEL + ' 429 [每分鐘上限] Quota exceeded PerMinute',
-                'model': MODEL, 'thinkingLevel': 'low', 'status': 429, 'elapsedMs': 320
+                'model': MODEL, 'thinkingLevel': 'medium', 'status': 429, 'elapsedMs': 320
             }, ensure_ascii=False) + '\n')
         if STATE.get('err') == 'region_blocked':
             return route.fulfill(status=200, content_type='application/x-ndjson', body=json.dumps({
                 'error': 'region_blocked', 'detail': MODEL + ' 400 User location is not supported',
-                'model': MODEL, 'thinkingLevel': 'low', 'status': 400, 'elapsedMs': 280
+                'model': MODEL, 'thinkingLevel': 'medium', 'status': 400, 'elapsedMs': 280
             }, ensure_ascii=False) + '\n')
         if STATE.get('err') == 'server_timeout':
             return route.fulfill(status=200, content_type='application/x-ndjson', body=json.dumps({
-                'error': 'server_timeout', 'detail': '後端等待 Gemini 回應逾時（超過 180 秒）',
-                'model': MODEL, 'thinkingLevel': 'low', 'status': 504, 'elapsedMs': 180100
+                'error': 'server_timeout', 'detail': '後端等待 Gemini 回應逾時（超過 165 秒）',
+                'model': MODEL, 'thinkingLevel': 'medium', 'status': 504, 'elapsedMs': 165100
             }, ensure_ascii=False) + '\n')
         if STATE.get('err') == 'raw_504':
             return route.fulfill(status=504, content_type='text/plain', body='FUNCTION_INVOCATION_TIMEOUT')
         if 'EMPTY' in body.get('prompt', '') or STATE.get('empty'):
-            return route.fulfill(status=200, content_type='application/x-ndjson', body=json.dumps({'status': 'thinking', 'model': MODEL, 'thinkingLevel': 'low'}) + '\n' + json.dumps({'done': True, 'truncated': False, 'provider': 'gemini', 'model': MODEL_VER, 'thinkingLevel': 'low'}) + '\n')
+            return route.fulfill(status=200, content_type='application/x-ndjson', body=json.dumps({'status': 'thinking', 'model': MODEL, 'thinkingLevel': 'medium'}) + '\n' + json.dumps({'done': True, 'truncated': False, 'provider': 'gemini', 'model': MODEL_VER, 'thinkingLevel': 'medium', 'status': 200, 'elapsedMs': 150}) + '\n')
         if '你是選書顧問' in body.get('prompt', ''):
-            done = {'done': True, 'truncated': False, 'provider': 'gemini', 'model': MODEL_VER, 'thinkingLevel': 'low', 'sources': [{'title': '出版社新書頁', 'uri': 'https://example.com/new-book'}, {'title': '壞連結', 'uri': 'javascript:alert(1)'}]}
-            lines = [json.dumps({'status': 'thinking', 'model': MODEL, 'thinkingLevel': 'low'}), json.dumps({'t': RECS}, ensure_ascii=False), json.dumps(done, ensure_ascii=False)]
+            done = {'done': True, 'truncated': False, 'provider': 'gemini', 'model': MODEL_VER, 'thinkingLevel': 'medium', 'status': 200, 'elapsedMs': 410, 'sources': [{'title': '出版社新書頁', 'uri': 'https://example.com/new-book'}, {'title': '壞連結', 'uri': 'javascript:alert(1)'}]}
+            lines = [json.dumps({'status': 'thinking', 'model': MODEL, 'thinkingLevel': 'medium'}), json.dumps({'t': RECS}, ensure_ascii=False), json.dumps(done, ensure_ascii=False)]
             return route.fulfill(status=200, content_type='application/x-ndjson', body='\n'.join(lines) + '\n')
         kinds = re.findall(r'^===版式：/([a-z]+)===', body.get('prompt', ''), re.M)
         if kinds:
@@ -188,19 +191,19 @@ def web_mode(b, url, img):
             if STATE['dg'] == 1:
                 kinds = [k for k in dg_events[-1][1] if k != 'themes']   # 第 1 批故意漏 1 種，測試循序補齊
             text = '<think>內部思考</think>\n```\n' + ''.join('===版式：/' + k + '===\n' + DG_BODY + '\n' for k in kinds) + '```\n'
-            done = {'done': True, 'truncated': False, 'provider': 'gemini', 'model': MODEL_VER, 'thinkingLevel': 'low'}
-            lines = [json.dumps({'status': 'thinking', 'model': MODEL, 'thinkingLevel': 'low'}), json.dumps({'t': text}, ensure_ascii=False), json.dumps(done, ensure_ascii=False)]
+            done = {'done': True, 'truncated': False, 'provider': 'gemini', 'model': MODEL_VER, 'thinkingLevel': 'medium', 'status': 200, 'elapsedMs': 600}
+            lines = [json.dumps({'status': 'thinking', 'model': MODEL, 'thinkingLevel': 'medium'}), json.dumps({'t': text}, ensure_ascii=False), json.dumps(done, ensure_ascii=False)]
             return route.fulfill(status=200, content_type='application/x-ndjson', body='\n'.join(lines) + '\n')
         if body.get('query') == '純文字測試書':
             text_ans = (
-                '書名：純文字測試書｜作者：某作者｜辨識把握度：低\n類型：論點書\n'
-                '無法確認全書內容，建議補拍目錄頁、封底簡介或貼上段落再分析\n\n'
-                '【區塊 1：原書視角】\n[未驗證—缺來源] 目前缺乏足夠來源，請補拍目錄頁、封底簡介或貼上段落再分析。\n\n'
+                '書名：純文字測試書｜作者：未能判斷｜辨識把握度：低\n類型：論點書\n'
+                '資訊不足／無法確認：無法確認全書內容，建議補拍目錄頁、封底簡介或貼上段落再分析\n\n'
+                '【區塊 1：原書視角】\n[未驗證—缺來源] 資訊不足／無法確認：目前缺乏足夠來源，請補拍目錄頁、封底簡介或貼上段落再分析。\n\n'
                 '【區塊 2：以我角度】\n[未驗證—缺來源] 暫不推演五步閱讀管線，建議補拍後再分析。\n\n'
                 '【區塊 3：蘇格拉底式提問】\n1. 你預計用什麼標準決定是否繼續花時間查這本書？\n2. 若只補拍一頁來驗證價值，你會選目錄還是封底？'
             )
-            done = {'done': True, 'truncated': False, 'provider': 'gemini', 'model': MODEL_VER, 'thinkingLevel': 'low', 'retrieval': 'L0+L1(ddg+jina)', 'skipped': [], 'sources': [{'title': '書評乙', 'uri': 'https://example.com/review-b'}]}
-            lines = [json.dumps({'status': 'thinking', 'model': MODEL, 'thinkingLevel': 'low'}), json.dumps({'t': text_ans}, ensure_ascii=False), json.dumps(done, ensure_ascii=False)]
+            done = {'done': True, 'truncated': False, 'provider': 'gemini', 'model': MODEL_VER, 'thinkingLevel': 'medium', 'status': 200, 'elapsedMs': 520, 'retrieval': 'L0+L1(ddg+jina)', 'skipped': [], 'sources': [{'title': '書評乙', 'uri': 'https://example.com/review-b'}]}
+            lines = [json.dumps({'status': 'thinking', 'model': MODEL, 'thinkingLevel': 'medium'}), json.dumps({'t': text_ans}, ensure_ascii=False), json.dumps(done, ensure_ascii=False)]
             return route.fulfill(status=200, content_type='application/x-ndjson', body='\n'.join(lines) + '\n')
         if body.get('mode') == 'B':
             b_ans = (
@@ -225,14 +228,14 @@ def web_mode(b, url, img):
                 '1. 你目前的練習是在累積重複次數，還是有針對性修正弱點？\n'
                 '2. 若本週只能保留一個可被外部驗證的回饋指標，你會選哪一個？'
             )
-            done = {'done': True, 'truncated': False, 'provider': 'gemini', 'model': MODEL_VER, 'thinkingLevel': 'low', 'retrieval': 'cover+L0+L1(ddg+jina)', 'skipped': [], 'sources': [{'title': '書評丙', 'uri': 'https://example.com/review-c'}]}
-            lines = [json.dumps({'status': 'thinking', 'model': MODEL, 'thinkingLevel': 'low'}), json.dumps({'t': b_ans}, ensure_ascii=False), json.dumps(done, ensure_ascii=False)]
+            done = {'done': True, 'truncated': False, 'provider': 'gemini', 'model': MODEL_VER, 'thinkingLevel': 'medium', 'status': 200, 'elapsedMs': 890, 'retrieval': 'cover+L0+L1(ddg+jina)', 'skipped': [], 'sources': [{'title': '書評丙', 'uri': 'https://example.com/review-c'}]}
+            lines = [json.dumps({'status': 'thinking', 'model': MODEL, 'thinkingLevel': 'medium'}), json.dumps({'t': b_ans}, ensure_ascii=False), json.dumps(done, ensure_ascii=False)]
             return route.fulfill(status=200, content_type='application/x-ndjson', body='\n'.join(lines) + '\n')
         lines = [
-            json.dumps({'status': 'thinking', 'model': MODEL, 'thinkingLevel': 'low'}),
+            json.dumps({'status': 'thinking', 'model': MODEL, 'thinkingLevel': 'medium'}),
             json.dumps({'t': ANSWER[:30]}, ensure_ascii=False),
             json.dumps({'t': ANSWER[30:]}, ensure_ascii=False),
-            json.dumps({'done': True, 'truncated': False, 'provider': 'gemini', 'model': MODEL_VER, 'thinkingLevel': 'low', 'retrieval': 'user_text', 'skipped': [], 'sources': [{'title': '書評甲', 'uri': 'https://example.com/review'}, {'title': '壞', 'uri': 'javascript:x'}]}, ensure_ascii=False)
+            json.dumps({'done': True, 'truncated': False, 'provider': 'gemini', 'model': MODEL_VER, 'thinkingLevel': 'medium', 'status': 200, 'elapsedMs': 420, 'retrieval': 'user_text', 'skipped': [], 'sources': [{'title': '書評甲', 'uri': 'https://example.com/review'}, {'title': '壞', 'uri': 'javascript:x'}]}, ensure_ascii=False)
         ]
         return route.fulfill(status=200, content_type='application/x-ndjson', body='\n'.join(lines) + '\n')
 
@@ -245,7 +248,9 @@ def web_mode(b, url, img):
     page.wait_for_function("document.getElementById('whereAmI').textContent.includes('網頁版')")
     check(page.is_visible('#recsCard') and not any('你是選書顧問' in c['prompt'] for c in calls), '網頁版顯示新書推介；未有通行碼不會自動搜尋')
     where = page.inner_text('#whereAmI')
-    check('Gemini 4 Hydrogen' in where and '思考檔位 low' in where and '不自動切換其他模型' in where, '頁底顯示單一引擎 Gemini 4 Hydrogen、思考檔位 low 與不自動切換承諾')
+    api_status0 = page.inner_text('#apiStatus')
+    check('Gemini 4 Hydrogen' in where and MODEL + ' (medium)' in where and '思考檔位 medium' in where and '不自動切換其他模型' in where, '頁底顯示單一引擎 Gemini 4 Hydrogen、gemini-4-hydrogen (medium) 與不自動切換承諾')
+    check(page.is_visible('#apiStatus') and MODEL + ' (medium)' in api_status0 and 'iad1' in api_status0 and '後端 165 秒／前端 180 秒' in api_status0, '底部狀態列初始顯示模型 (medium)、區域與對齊逾時')
     check(page.is_visible('#askBtn') and page.is_hidden('#copyBtn') and page.is_visible('#pass'), '網頁版：顯示「核對我的重述」和通行碼欄')
     check(page.query_selector('#retryWrap') is None and page.query_selector('#recsRetryWrap') is None, '移除舊版 OpenRouter／NVIDIA 備援重試鈕')
 
@@ -272,25 +277,29 @@ def web_mode(b, url, img):
     page.click('#askBtn')
     page.wait_for_function("document.getElementById('say').textContent.includes('類型：Google 限流 429')")
     say_rl = page.inner_text('#say')
-    check('Gemini 免費每分鐘／每日上限' in say_rl and '未自動切換其他模型' in say_rl and MODEL + ' (low)' in say_rl and 'HTTP：429' in say_rl and '耗時：' in say_rl, '429 限流錯誤顯示白話提示與完整診斷欄位（含思考檔位）')
+    st_rl = page.inner_text('#apiStatus')
+    check('Gemini 免費每分鐘／每日上限' in say_rl and '未自動切換其他模型' in say_rl and MODEL + ' (medium)' in say_rl and 'HTTP：429' in say_rl and '耗時：' in say_rl, '429 限流錯誤顯示白話提示與完整診斷欄位（含 medium 思考檔位）')
+    check(MODEL + ' (medium)' in st_rl and 'HTTP：429' in st_rl and '耗時：0.3 秒' in st_rl, '底部狀態列如實同步 429 錯誤之模型 (medium)、HTTP 429 與耗時')
 
     STATE['err'] = 'region_blocked'
     page.click('#askBtn')
     page.wait_for_function("document.getElementById('say').textContent.includes('類型：地區封鎖')")
     say_rb = page.inner_text('#say')
-    check('iad1' in say_rb and MODEL + ' (low)' in say_rb and 'HTTP：400' in say_rb, '地區封鎖顯示明確原因與模型 (low)')
+    check('iad1' in say_rb and MODEL + ' (medium)' in say_rb and 'HTTP：400' in say_rb, '地區封鎖顯示明確原因與模型 (medium)')
 
     STATE['err'] = 'server_timeout'
     page.click('#askBtn')
     page.wait_for_function("document.getElementById('say').textContent.includes('類型：後端逾時')")
     say_st = page.inner_text('#say')
-    check(MODEL + ' (low)' in say_st and 'HTTP：504' in say_st and '耗時：180.1 秒' in say_st, 'NDJSON 後端逾時顯示類型、模型 (low)、HTTP 504 與耗時')
+    st_to = page.inner_text('#apiStatus')
+    check(MODEL + ' (medium)' in say_st and 'HTTP：504' in say_st and '耗時：165.1 秒' in say_st, 'NDJSON 後端逾時顯示類型、模型 (medium)、HTTP 504 與耗時')
+    check(MODEL + ' (medium)' in st_to and 'HTTP：504' in st_to and '耗時：165.1 秒' in st_to, '底部狀態列如實同步後端逾時 HTTP 504 與耗時')
 
     STATE['err'] = 'raw_504'
     page.click('#askBtn')
     page.wait_for_function("document.getElementById('say').textContent.includes('HTTP：504') && document.getElementById('say').textContent.includes('詳情：HTTP 504')")
     say_r504 = page.inner_text('#say')
-    check('類型：後端逾時' in say_r504 and MODEL + ' (low)' in say_r504 and '耗時：' in say_r504, '純文字 HTTP 504 平台逾時也分類為後端逾時並顯示診斷欄位')
+    check('類型：後端逾時' in say_r504 and MODEL + ' (medium)' in say_r504 and '耗時：' in say_r504, '純文字 HTTP 504 平台逾時也分類為後端逾時並顯示診斷欄位')
     STATE['err'] = None
 
     STATE['empty'] = True
@@ -316,9 +325,12 @@ def web_mode(b, url, img):
     check('逐環自查' in last['prompt'] and '可觀察的預測' in last['prompt'], '提問要求鎖鏈逐環自查，事實型主張以可觀察預測收尾')
     check('[已檢索確認]' in last['prompt'] and '[讀者貼入原文]' in last['prompt'] and '[未驗證—缺來源]' in last['prompt'] and '[原書主張]' in last['prompt'] and '[讀者拆解]' in last['prompt'], '提問含書籍事實與核心概念閘門來源標籤及原書／拆解區分')
     check('鏈1：' in last['prompt'] and '鏈5：' in last['prompt'] and '五環鎖鏈' in last['prompt'], '提問要求讀者視角第一性原理五環鎖鏈')
-    check('答覆來源：Gemini · ' + MODEL_TAG in page.inner_text('#records'), '記錄下方顯示 Gemini 實際回傳模型與思考檔位')
+    rec_txt = page.inner_text('#records')
+    st_ok = page.inner_text('#apiStatus')
+    check('答覆來源：Gemini · ' + MODEL_TAG + ' · HTTP 200 · 0.4 秒' in rec_txt, '記錄下方顯示 Gemini 實際回傳模型、思考檔位、HTTP 200 與耗時')
+    check('上次請求成功' in st_ok and MODEL_TAG in st_ok and 'HTTP：200' in st_ok and '耗時：0.4 秒' in st_ok, '底部狀態列如實顯示成功請求之實際模型 (medium)、HTTP 200 與耗時')
     check(last.get('search') is True and '後端獨立檢索提供證據包' in last['prompt'] and '你不能上網' not in last['prompt'], '網頁版核對交由後端獨立檢索提供證據包，模型不假裝自行上網')
-    check('網上來源 1 個' in page.inner_text('#records'), '記錄顯示網上來源（只留 http 連結）')
+    check('網上來源 1 個' in rec_txt, '記錄顯示網上來源（只留 http 連結）')
     say = page.inner_text('#say')
     check('覆蓋 2/3' in say and '講錯 1' in say, '網頁版答覆解析出覆蓋和講錯')
     check(page.evaluate("localStorage.getItem('reading-log:api-pass')") == 'secret', '通行碼記在 reading-log: 前綴鍵')
@@ -352,7 +364,9 @@ def web_mode(b, url, img):
     page.wait_for_function("document.getElementById('records').textContent.includes('純文字測試書')")
     check(calls[n_txt].get('images') == [] and calls[n_txt].get('query') == '純文字測試書' and not any('===版式：/' in c['prompt'] for c in calls[n_txt:]), '純文字拆書只送單次請求且不自動觸發視覺筆記')
     low_art = page.locator('#records article', has_text='純文字測試書').first
-    check(low_art.locator('.tag.warn', has_text='辨識把握度：低').count() == 1 and '無法確認全書內容' in low_art.locator('.chk').inner_text(), '低把握度拆書結果渲染 .tag.warn 與 .chk 補拍警告')
+    low_meta = low_art.locator('.an-meta').inner_text()
+    low_chk = low_art.locator('.chk').inner_text()
+    check('作者：未能判斷' in low_meta and low_art.locator('.tag.warn', has_text='辨識把握度：低').count() == 1 and '資訊不足／無法確認' in low_chk and '無法確認全書內容' in low_chk, '低把握度拆書結果渲染完整頂部辨識列（含作者：未能判斷）、.tag.warn 與資訊不足／無法確認警告')
     check('答覆來源：Gemini · ' + MODEL_TAG in low_art.inner_text(), '低把握度拆書顯示實際回傳模型與思考檔位')
 
     # 模式 B 多圖補拍（1–3 張上限＋逐張移除）＋高把握度 3 大區塊折疊卡片＋Markdown 複製＋模型卡升級
@@ -438,8 +452,9 @@ def client_timeout_check(b, img):
                     'providers': ['gemini'],
                     'model': 'gemini-4-hydrogen',
                     'modelName': 'Gemini 4 Hydrogen',
-                    'thinkingLevel': 'low', 'digestThinkingLevel': 'low',
-                    'region': 'iad1', 'maxDuration': 200, 'serverTimeoutMs': 180000, 'fetchTimeoutMs': 120,
+                    'thinkingLevel': 'medium', 'digestThinkingLevel': 'medium',
+                    'maxOutputTokens': 65536,
+                    'region': 'iad1', 'maxDuration': 180, 'serverTimeoutMs': 165000, 'totalBudgetMs': 175000, 'fetchTimeoutMs': 120,
                     'digestBatchSize': 4, 'digestGapMs': 80
                 }).encode('utf-8')
                 self.send_response(200)
@@ -481,7 +496,9 @@ def client_timeout_check(b, img):
         page.click('#askBtn')
         page.wait_for_function("document.getElementById('say').textContent.includes('類型：前端逾時')", timeout=5000)
         say_ct = page.inner_text('#say')
-        check('模型：gemini-4-hydrogen (low)' in say_ct and 'HTTP：無回應' in say_ct and '耗時：' in say_ct, '前端逾時顯示類型：前端逾時、模型 (low)、HTTP：無回應與耗時')
+        st_ct = page.inner_text('#apiStatus')
+        check('模型：gemini-4-hydrogen (medium)' in say_ct and 'HTTP：無回應' in say_ct and '耗時：' in say_ct, '前端逾時顯示類型：前端逾時、模型 (medium)、HTTP：無回應與耗時')
+        check('前端逾時' in st_ct and 'gemini-4-hydrogen (medium)' in st_ct and 'HTTP：無回應' in st_ct and '耗時：' in st_ct, '底部狀態列如實同步前端逾時之模型 (medium)、HTTP：無回應與耗時')
         ctx.close()
     finally:
         slow.shutdown()
@@ -497,25 +514,25 @@ def api_check():
     o = json.loads(r.stdout)
     check(o['unconfiguredOnlyLegacyGet'] is False and o['unconfiguredOnlyLegacyPost'] == 503 and o['unconfiguredGet'] is False and o['unconfiguredPost'] == 503, 'API：只有舊引擎 Key 或缺 GEMINI_API_KEY 時拒絕')
     cfg = o['cfg']
-    check(cfg['configured'] is True and cfg['providers'] == ['gemini'] and cfg['model'] == 'gemini-4-hydrogen' and cfg['thinkingLevel'] == 'low' and cfg['region'] == 'iad1' and cfg['maxDuration'] == 200 and cfg['serverTimeoutMs'] == 180000 and cfg['fetchTimeoutMs'] == 185000 and cfg['digestBatchSize'] == 4 and cfg['digestGapMs'] == 15000 and cfg['maxImages'] == 3, 'API：GET 回報單一引擎 gemini-4-hydrogen、low、iad1、maxImages=3、200/180/185 秒逾時與 15 秒批間隔')
+    check(cfg['configured'] is True and cfg['providers'] == ['gemini'] and cfg['model'] == 'gemini-4-hydrogen' and cfg['thinkingLevel'] == 'medium' and cfg['digestThinkingLevel'] == 'medium' and cfg['maxOutputTokens'] == 65536 and cfg['region'] == 'iad1' and cfg['maxDuration'] == 180 and cfg['serverTimeoutMs'] == 165000 and cfg['totalBudgetMs'] == 175000 and cfg['fetchTimeoutMs'] == 180000 and cfg['digestBatchSize'] == 4 and cfg['digestGapMs'] == 15000 and cfg['maxImages'] == 3, 'API：GET 回報單一引擎 gemini-4-hydrogen、medium、65536 tokens、iad1、maxImages=3、180/165/175/180 秒對齊逾時與 15 秒批間隔')
     check(o['wrongPass'] == 401 and o['noPrompt'] == 400 and o['tooMany'] == 413 and o['badType'] == 400 and o['threeImages']['status'] == 200 and o['threeImages']['imgCount'] == 3, 'API：通行碼、無效提問、4 張超限被拒；3 張相片成功送出')
     check(o['chineseFlags'] is True and o['blockedModelLlmCalls'] == 0 and all(x['threw'] and x['http'] == 400 and x['error'] == 'model_not_allowed' for x in o['blockedModelChecks']), 'API：中國 AI、OpenRouter、NVIDIA、Mistral、Gemma、:free 全數攔截（0 次上游呼叫）')
-    check(o['okStatus'] == 200 and o['okHeaders'] == {'tier': 'user_text', 'pool': 'gemini', 'provider': 'gemini', 'model': 'gemini-4-hydrogen', 'thinkingLevel': 'low'}, 'API：串流標頭回報 gemini-4-hydrogen 與 x-thinking-level: low')
+    check(o['okStatus'] == 200 and o['okHeaders'] == {'tier': 'user_text', 'pool': 'gemini', 'provider': 'gemini', 'model': 'gemini-4-hydrogen', 'thinkingLevel': 'medium'}, 'API：串流標頭回報 gemini-4-hydrogen 與 x-thinking-level: medium')
     pr = o['primaryReq']
-    check('/gemini/v1/models/gemini-4-hydrogen:streamGenerateContent' in pr['path'] and pr['hasApiKey'] is True and pr['thinkingConfig'] == {'thinkingLevel': 'LOW'} and pr['maxOutputTokens'] == 65536 and pr['hasForbiddenParams'] is False and pr['hasImg'] is True, 'API：wire JSON 帶 thinkingLevel: LOW、maxOutputTokens: 65536，無禁傳參數')
+    check('/gemini/v1/models/gemini-4-hydrogen:streamGenerateContent' in pr['path'] and pr['hasApiKey'] is True and pr['thinkingConfig'] == {'thinkingLevel': 'MEDIUM'} and pr['maxOutputTokens'] == 65536 and pr['hasForbiddenParams'] is False and pr['hasImg'] is True, 'API：wire JSON 帶 thinkingLevel: MEDIUM、maxOutputTokens: 65536，無禁傳參數')
     st = o['streamTimings']
     check(st['tThinking'] < st['geminiHeadersSentAt'] and st['tChunk1'] < st['geminiChunk2SentAt'], 'API：立即回傳 thinking 幀且零緩衝逐塊轉發正文')
     done = o['lines'][-1]
     body_text = ''.join(x.get('t', '') for x in o['lines'])
-    check(done.get('done') is True and done.get('model') == 'gemini-4-hydrogen-20261112' and done.get('thinkingLevel') == 'low' and '[未驗證—缺來源]' in body_text, 'API：回傳 Gemini 真實 modelVersion 與 thinkingLevel')
-    check(o['thinkingMedium']['wireLevel'] == 'MEDIUM' and o['thinkingMedium']['doneLevel'] == 'medium' and o['thinkingMinimalFallback']['wireLevel'] == 'LOW' and o['thinkingMinimalFallback']['doneLevel'] == 'low', 'API：支援 GEMINI_THINKING=medium，無效 minimal 安全退回 LOW')
-    check(o['lightReq']['thinkingLevel'] == 'LOW' and o['lightReq']['maxOutputTokens'] == 65536 and o['lightReq']['done']['thinkingLevel'] == 'low', 'API：light 視覺筆記同走 gemini-4-hydrogen (LOW, 65536)')
+    check(done.get('done') is True and done.get('model') == 'gemini-4-hydrogen-20261112' and done.get('thinkingLevel') == 'medium' and done.get('status') == 200 and isinstance(done.get('elapsedMs'), (int, float)) and '[未驗證—缺來源]' in body_text, 'API：回傳 Gemini 真實 modelVersion、thinkingLevel、status 200 與 elapsedMs')
+    check(o['thinkingLow']['wireLevel'] == 'LOW' and o['thinkingLow']['doneLevel'] == 'low' and o['thinkingMinimalFallback']['wireLevel'] == 'MEDIUM' and o['thinkingMinimalFallback']['doneLevel'] == 'medium', 'API：支援 GEMINI_THINKING=low 覆寫，無效 minimal 安全退回 MEDIUM')
+    check(o['lightReq']['thinkingLevel'] == 'MEDIUM' and o['lightReq']['maxOutputTokens'] == 65536 and o['lightReq']['done']['thinkingLevel'] == 'medium', 'API：light 視覺筆記同走 gemini-4-hydrogen (MEDIUM, 65536)')
     check(o['long']['truncated'] is True and o['blocked']['error'] == 'refused' and o['empty']['error'] == 'upstream', 'API：正確區分截短、拒答與空回覆')
     check(o['err429Rpm']['last']['error'] == 'rate_limited' and o['err429Rpm']['llmCalls'] == 1 and '[每分鐘上限]' in o['err429Rpm']['last']['detail'] and o['err429Rpd']['last']['error'] == 'rate_limited' and o['err429Rpd']['llmCalls'] == 1 and '[每日上限]' in o['err429Rpd']['last']['detail'], 'API：429 RPM／RPD 禁用 SDK 內部重試且附清晰提示')
     check(o['regionBlocked']['last']['error'] == 'region_blocked' and o['err401']['last']['error'] == 'server_key' and o['err404']['last']['error'] == 'model_unavailable', 'API：地區封鎖／401／404 狀態碼準確分類')
     check(o['timeout']['last']['error'] == 'server_timeout' and o['timeout']['last']['status'] == 504 and isinstance(o['timeout']['last'].get('elapsedMs'), (int, float)) and 'This operation was aborted' not in str(o['timeout']['last'].get('detail', '')) and o['legacyCalls'] == 0, 'API：後端逾時回報 server_timeout 504 與耗時，零呼叫 OpenRouter／Mistral／Groq')
     sc = o['shortCircuit']
-    check(sc['tierHeader'] == 'short_circuit' and sc['llmCalls'] == 0 and all(k in sc['text'] for k in ['辨識把握度：低', '無法確認全書內容', '【區塊 1：原書視角】', '【區塊 2：以我角度】', '【區塊 3：蘇格拉底式提問】', '[未驗證—缺來源]']), 'API：零來源確定性短路不呼叫 LLM 並回傳三大區塊低把握度拒答')
+    check(sc['tierHeader'] == 'short_circuit' and sc['llmCalls'] == 0 and all(k in sc['text'] for k in ['辨識把握度：低', '資訊不足／無法確認', '無法確認全書內容', '【區塊 1：原書視角】', '【區塊 2：以我角度】', '【區塊 3：蘇格拉底式提問】', '[未驗證—缺來源]']), 'API：零來源確定性短路不呼叫 LLM 並回傳三大區塊低把握度資訊不足拒答')
     check(o['userTextBranch']['tierHeader'] == 'user_text' and o['userTextBranch']['s1Calls'] == 0 and '[讀者貼入原文]' in o['userTextBranch']['sentPrompt'], 'API：分流 A 跳過網頁搜尋並標記 [讀者貼入原文]')
     check(o['urlJinaBranch']['tierHeader'] == 'url_jina' and len(o['urlJinaBranch']['jinaPaths']) == 1 and '[已檢索確認]' in o['urlJinaBranch']['sentPrompt'], 'API：分流 B 經 r.jina.ai 擷取正文並標記 [已檢索確認]')
     ec = o['evidenceCompression']

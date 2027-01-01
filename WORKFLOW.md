@@ -15,8 +15,8 @@
 
 - 三個版本的記錄**互不相通**，只能用「匯出／匯入備份」搬（見第八節）。
 - 頁底的版本號三邊相同，即代表程式已同步。
-- 答覆引擎：Claude 版最深入。Vercel 網頁版使用 **Google 官方 Gemini API `gemini-4-hydrogen` 單一引擎**（集中設定於 `api/models.js`，預設思考檔位 `LOW`、`maxOutputTokens: 65536`、`maxImages: 3`；停用 OpenRouter／NVIDIA／Mistral／Gemma、不用中國 AI、嚴禁靜默切換模型）。
-- 「篩書後自動生成十種視覺筆記」自動觸發已移除，「全書整理：十種版式」改為純手動按鈕（按「一鍵生成」時仍循序 3 批 `4 + 4 + 2`、批間間隔 **15 秒**執行）。每條答覆下方與錯誤詳情會顯示實際模型名稱與套用思考檔位（如 `gemini-4-hydrogen (low)`）。`vercel.json` 明確鎖定美國執行區域 `iad1` 及 `maxDuration: 200` 秒（後端 180 秒、前端 185 秒）。
+- 答覆引擎：Claude 版最深入。Vercel 網頁版使用 **Google 官方 Gemini API `gemini-4-hydrogen` 單一引擎**（集中設定於 `api/models.js`，預設思考檔位 `MEDIUM`、`maxOutputTokens: 65536`、`maxImages: 3`；停用 OpenRouter／NVIDIA／Mistral／Gemma、不用中國 AI、嚴禁靜默切換模型）。
+- 「篩書後自動生成十種視覺筆記」自動觸發已完全移除，「全書整理：十種版式」改為純手動按鈕（按「一鍵生成」時仍循序 3 批 `4 + 4 + 2`、批間間隔 **15 秒**執行）。每條答覆下方、底部狀態列與錯誤詳情均會如實顯示實際模型名稱與套用思考檔位（如 `gemini-4-hydrogen (medium)`）、HTTP 狀態碼與請求耗時。`vercel.json` 明確鎖定美國執行區域 `iad1` 並將全鏈逾時對齊至 `150–180 秒`（`maxDuration: 180`、總預算 175 秒、後端單次呼叫 165 秒、前端 180 秒）。
 
 ---
 
@@ -29,14 +29,14 @@
    - `APP_PASSCODE`：自訂通行碼（大細楷有分，記住它）
    - 環境揀 **Production** → Save
 3. **重新部署**：Deployments → 最新一個 → ⋯ → Redeploy，等到 Ready。
-4. **檢查**：打開 `你的網址/api/ask`，見到 `"configured":true`、`"model":"gemini-4-hydrogen"`、`"thinkingLevel":"low"`、`"region":"iad1"` 及 `"maxDuration":200` 即成功。
+4. **檢查**：打開 `你的網址/api/ask`，見到 `"configured":true`、`"model":"gemini-4-hydrogen"`、`"thinkingLevel":"medium"`、`"region":"iad1"` 及 `"maxDuration":180` 即成功。
 5. **在頁面輸入通行碼**：主頁「通行碼」欄輸入一次，之後會記住。
 
 可選變數（改完要 Redeploy）：
 
 | 變數 | 作用 | 預設 |
 |---|---|---|
-| `GEMINI_THINKING` | 覆寫思考檔位（僅接受 `low`／`medium`／`high`／`xhigh`） | `low` |
+| `GEMINI_THINKING` | 覆寫思考檔位（僅接受 `low`／`medium`／`high`／`xhigh`） | `medium` |
 
 ---
 
@@ -126,8 +126,8 @@
 | 「網站的 Gemini API 金鑰未設定好或已失效」（`not_configured`／`server_key`） | 金鑰缺漏、錯誤、被刪除或權限不足 | 重開 `GEMINI_API_KEY`，更新 Vercel 變數，Redeploy |
 | 「目前觸發 Gemini 免費每分鐘／每日上限…」（`rate_limited`） | 達到 Google Gemini 免費層 RPM／RPD 上限（不會重試浪費額度） | 稍後再試；若是每日上限請隔日再試；不會自動切換其他模型 |
 | 「目前伺服器區域無法存取 Gemini API…」（`region_blocked`） | Vercel 函數執行區域被誤設為不支援地區（如 `hkg1`） | 確認 `vercel.json` 鎖定美國 `iad1` 並 Redeploy |
-| 「Gemini 4 Hydrogen 後端處理逾時…」（`server_timeout`） | 單次請求超過後端 180 秒／Vercel 200 秒上限 | 稍後再試；訊息會列出類型、模型與思考檔位（如 `gemini-4-hydrogen (low)`）、HTTP 與耗時 |
-| 「瀏覽器等待伺服器回應逾時…」（`client_timeout`） | 前端等待超過 185 秒（可能是網路不穩） | 檢查網路後再試，或先按「只儲存」 |
+| 「Gemini 4 Hydrogen 後端處理逾時…」（`server_timeout`） | 單次請求超過後端 165 秒／總預算 175 秒／Vercel 180 秒上限 | 稍後再試；訊息與底部狀態列會列出類型、模型與思考檔位（如 `gemini-4-hydrogen (medium)`）、HTTP 與耗時 |
+| 「瀏覽器等待伺服器回應逾時…」（`client_timeout`） | 前端等待超過 180 秒（可能是網路不穩） | 檢查網路後再試，或先按「只儲存」 |
 | 「請求的模型不在允許清單內」（`model_not_allowed`） | 嘗試呼叫中國 AI、OpenRouter／NVIDIA／Mistral 或非 `gemini-4-hydrogen` 模型 | 僅允許 `gemini-4-hydrogen` |
 | 「Gemini 拒絕處理這個內容」（`refused`） | 安全過濾 | 換相片或修改文字 |
 | 答覆在中途停止 | 單次輸出達到上限 | 再試一次 |

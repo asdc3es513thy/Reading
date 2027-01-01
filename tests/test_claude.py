@@ -126,7 +126,7 @@ def main():
         s = page.evaluate('window.__claude.samples[1]')
         check(all(k in s['prompt'] for k in ['【區塊 1：原書視角】', '【區塊 2：以我角度】', '【區塊 3：蘇格拉底式提問】']) and NOTE not in s['prompt'], '拆書提問含三大固定區塊且不含重述')
         check('6 個核心概念' in s['prompt'] and 'Entry Filter' in s['prompt'] and 'Validation Loop' in s['prompt'] and '嚴格固定輸出 2 條' in s['prompt'], '拆書提問要求 6 個核心概念、五步閱讀管線與嚴格 2 條蘇格拉底提問')
-        check('無法確認全書內容' in s['prompt'] and '[讀者貼入原文]' in s['prompt'] and '[未驗證—缺來源]' in s['prompt'], 'Claude 版拆書提問含防幻覺閘門與低把握度警告要求')
+        check('資訊不足／無法確認' in s['prompt'] and '無法確認全書內容' in s['prompt'] and '[讀者貼入原文]' in s['prompt'] and '[未驗證—缺來源]' in s['prompt'], 'Claude 版拆書提問含防幻覺閘門與低把握度警告要求')
         page.wait_for_function("document.getElementById('say').textContent.includes('已儲存')")
 
         # 同一本書的內文頁：帶入篩書時的核心概念

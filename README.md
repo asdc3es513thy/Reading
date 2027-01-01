@@ -19,15 +19,15 @@
 在 Vercel 專案 → Settings → Environment Variables 加以下變數，然後 Redeploy：
 
 - `GEMINI_API_KEY`：Google 官方 Gemini API 金鑰（aistudio.google.com/apikey）。模型集中寫於 `api/models.js`：
-  - **單一引擎**：`gemini-4-hydrogen`（文字＋圖片；上限 `maxImages: 3`，所有拆書分析、核對、新書推介與手動「十種版式」整理均使用此模型，預設思考檔位 `LOW`，`maxOutputTokens: 65536`）。
+  - **單一引擎**：`gemini-4-hydrogen`（文字＋圖片；上限 `maxImages: 3`，所有拆書分析、核對、新書推介與手動「十種版式」整理均使用此模型，預設思考檔位 `MEDIUM`，`maxOutputTokens: 65536`）。
   - 明確停用 OpenRouter／NVIDIA／Mistral／Gemma、所有 `:free` 模型，以及所有中國 AI 與中國權重衍生模型（Z.ai/GLM、DeepSeek、Qwen、Kimi、MiniMax、Particle-1 等）。
 - `APP_PASSCODE`：自訂通行碼。網址是公開的，沒有通行碼的人不能用你的額度。
-- 可選 `GEMINI_THINKING`：覆寫思考檔位（僅接受 `low`、`medium`、`high`、`xhigh`；預設 `low`；傳 `minimal` 等無效值會安全退回 `low`）。
-- 區域鎖定、即時串流與逾時：`vercel.json` 明確鎖定美國東岸 `iad1`（避開 `hkg1`），並將 `maxDuration` 設為 `200` 秒（單次後端逾時 180 秒、總預算 190 秒、前端安全逾時 185 秒）。`api/ask.js` 立即回傳 HTTP 200 串流並每 5 秒送出 `thinking` 心跳，正文零緩衝逐塊轉發，且停用 SDK 內部 429 重試迴圈（`retryOptions: { attempts: 1 }`）。
-- 單次拆書與純手動視覺筆記：模式 B（「開始拆書分析」）透過 1 次請求串流輸出頂部辨識列（區塊 0）與 3 大固定區塊，並支援 1–3 張多圖補拍（前端壓縮至最長邊 1600px、JPEG 0.82）。已移除自動生成勾選框，「全書整理：十種版式」改為純手動按鈕（按下後循序 3 批 `4 + 4 + 2`、批間間隔 15 秒執行）。
-- 錯誤透明度：失敗會清楚顯示類型、模型名稱與思考檔位（如 `gemini-4-hydrogen (low)`）、HTTP 狀態碼與耗時秒數，並區分「Google 限流 429（每分鐘／每日上限）」、「地區封鎖」、「後端／前端逾時」、「金鑰或設定錯誤」，絕不靜默切換模型。
+- 可選 `GEMINI_THINKING`：覆寫思考檔位（僅接受 `low`、`medium`、`high`、`xhigh`；預設 `medium`；傳 `minimal` 等無效值會安全退回 `medium`）。
+- 區域鎖定、即時串流與逾時：`vercel.json` 明確鎖定美國東岸 `iad1`（避開 `hkg1`），並將全鏈逾時對齊至 `150–180 秒`（`maxDuration: 180`、總預算 `175` 秒、後端單次呼叫 `165` 秒、前端 `AbortSignal.timeout` / `AbortController` `180` 秒；Vercel Fluid Compute Hobby 支援上限 300 秒）。`api/ask.js` 走 `streamGenerateContent` 串流保活，立即回傳 HTTP 200 串流並每 5 秒送出 `thinking` 心跳，正文零緩衝逐塊轉發，且停用 SDK 內部 429 重試迴圈（`retryOptions: { attempts: 1 }`）。
+- 單次拆書與純手動視覺筆記：模式 B（「開始拆書分析」）透過 1 次請求串流輸出頂部辨識列（區塊 0：`書名｜作者｜辨識把握度`，把握度不足時明確標示「資訊不足／無法確認」並停止硬編）與 3 大固定區塊，並支援 1–3 張多圖補拍（前端壓縮至最長邊 1600px、JPEG 0.82）。已移除自動生成勾選框與殘留自動觸發邏輯，「全書整理：十種版式」改為純手動按鈕（按下後循序 3 批 `4 + 4 + 2`、批間間隔 15 秒執行）。
+- 錯誤與狀態透明化：前端答覆頁底、錯誤提示與底部狀態列（`#whereAmI`＋`#apiStatus`）均如實顯示實際模型名稱與思考檔位（如 `gemini-4-hydrogen (medium)`）、HTTP 狀態碼與請求耗時秒數，並區分「Google 限流 429（每分鐘／每日上限）」、「地區封鎖」、「後端／前端逾時」、「金鑰或設定錯誤」，絕不靜默切換模型。
 
-注意：Gemini 4 Hydrogen 免費層受每分鐘／每日請求上限影響（可能遇 `429`）；每次回答下方與錯誤詳情均會顯示 API 實際回傳的模型名稱與套用思考檔位。
+注意：Gemini 4 Hydrogen 免費層受每分鐘／每日請求上限影響（可能遇 `429`）；每次回答下方、底部狀態列與錯誤詳情均會顯示 API 實際回傳的模型名稱、套用思考檔位、HTTP 狀態碼與耗時。
 
 未設定時，網頁版自動退回「複製提問文字」模式。
 
@@ -65,13 +65,14 @@
 | `METHOD.md` | 方法全文（由 `build.py` 從頁面產生，不要手改） |
 | `src/reading-log.src.html` | 唯一原始檔 |
 | `src/bg.jpg`、`src/VERSION` | 背景相片、發佈日期 |
-| `api/models.js`、`api/ask.js`、`package.json`、`vercel.json` | Vercel 網頁版的答覆函數（單一引擎 Google 官方 `gemini-4-hydrogen`，`iad1` 區域鎖定，`maxDuration: 200`） |
+| `api/models.js`、`api/ask.js`、`package.json`、`vercel.json` | Vercel 網頁版的答覆函數（單一引擎 Google 官方 `gemini-4-hydrogen`，預設思考檔位 `MEDIUM`，`iad1` 區域鎖定，`maxDuration: 180`） |
 | `build.py` | 產生 `index.html`、`METHOD.md` 和 Claude 版（`dist/`） |
 | `tests/` | 實際開瀏覽器的測試：`test_local.py` 測 GitHub 版、Vercel 網頁版和 `api/ask.js`，`test_claude.py` 測 Claude 版 |
 | `CLAUDE.md` | 給 Claude 的更新守則 |
 
 ## 更新記錄
 
+- **2027-01-01**：升級 `gemini-4-hydrogen` 思考檔位由 `LOW` 改為 `MEDIUM`（`defaultThinking`／`digestThinking` 皆為 `'MEDIUM'`，無效 `MINIMAL` 安全退回 `MEDIUM`，`maxOutputTokens` 維持 `65536` ≥ `16384`，續走 `streamGenerateContent` 串流保活）；前後端逾時全鏈對齊至 `150–180 秒`（後端單次呼叫 165 秒／總預算 175 秒／Vercel `maxDuration` 180 秒／前端 `AbortSignal.timeout` + `AbortController` 180 秒）；新增底部狀態列 `#apiStatus` 與答覆頁底即時顯示實際模型名稱、思考檔位、HTTP 狀態碼與耗時；強化模式 B 頂部辨識列（恆顯示 `書名｜作者｜辨識把握度`）與低把握度「資訊不足／無法確認」防幻覺停止閘門，並清除殘留的自動視覺筆記分支。
 - **2026-12-30（四）**：模式 B 改為單次請求固定 3 大區塊「拆書分析」（按鈕改為「開始拆書分析」）：頂部辨識列（區塊 0：`書名｜作者｜辨識把握度`，把握度「低」時強制警告補拍並禁止腦補）、【區塊 1：原書視角】（作者思維／書中重點／6 個核心概念）、【區塊 2：以我角度】（優先結合「當前要解決的問題」跑五步閱讀管線）、【區塊 3：蘇格拉底式提問】（嚴格 2 條）。支援 1–3 張多圖補拍（可逐張移除，沿用前端 1600px JPEG 0.82 壓縮）；移除 `#autoDg` 自動觸發並將「全書整理：十種版式」改為純手動執行；手機端完成後採可折疊卡片＋快速跳轉鈕＋「一鍵複製全文（Markdown）」，並完整相容舊版 5 節記錄與模型卡升級。
 - **2026-12-30（三）**：執行方案 A，從 OpenRouter NVIDIA 免費版切回**單一引擎 Google 官方 Gemini API `gemini-4-hydrogen`**（恢復 `@google/genai` `^3.12.0` 並設 `retryOptions: { attempts: 1 }` 禁止 SDK 內部 429 重試）：預設思考檔位集中於 `api/models.js` 改為 `LOW`（`maxOutputTokens: 65536`）；`vercel.json` `maxDuration` 放寬至 `200` 秒（後端 180 秒、總預算 190 秒、前端 185 秒，`iad1` 區域）；修復 `api/ask.js` 等待 Google 標頭期間未吐出位元組的阻塞問題（改為立即回傳 `Response(stream)`＋首個 `thinking` 幀＋每 5 秒心跳＋正文零緩衝轉發）；「篩書後自動生成十種視覺筆記」預設改為不勾選，批間間隔拉長至 15 秒；回答底部與錯誤訊息統一顯示 `模型名稱 (thinkingLevel)`。
 - **2026-12-30（二）**：改用 OpenRouter NVIDIA 免費模型（後因 503 安全審核故障停用）。
