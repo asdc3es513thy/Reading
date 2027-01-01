@@ -275,7 +275,7 @@ assert.equal(GEMINI_MODEL.id, 'gemini-4-hydrogen');
 assert.equal(GEMINI_MODEL.maxImages, 3);
 assert.equal(GEMINI_MODEL.defaultThinking, 'MEDIUM');
 assert.equal(GEMINI_MODEL.digestThinking, 'MEDIUM');
-assert.equal(GEMINI_MODEL.maxOutputTokens, 65536);
+assert.equal(GEMINI_MODEL.maxOutputTokens, 16384);
 assert.equal(GEMINI_MODEL.maxDuration, 180);
 assert.equal(GEMINI_MODEL.serverTimeoutMs, 165000);
 assert.equal(GEMINI_MODEL.totalBudgetMs, 175000);
@@ -283,7 +283,7 @@ assert.equal(GEMINI_MODEL.fetchTimeoutMs, 180000);
 assert.equal(GEMINI_MODEL.digestBatchSize, 4);
 assert.equal(GEMINI_MODEL.digestGapMs, 15000);
 assert.deepEqual(ALLOWED_MODEL_IDS, ['gemini-4-hydrogen']);
-assert.equal(resolveThinkingLevel('low'), 'MEDIUM');
+assert.equal(resolveThinkingLevel('low'), 'LOW');
 assert.equal(resolveThinkingLevel('medium'), 'MEDIUM');
 assert.equal(resolveThinkingLevel('high'), 'MEDIUM');
 assert.equal(resolveThinkingLevel('minimal'), 'MEDIUM');
@@ -293,7 +293,13 @@ assert.equal(assertAllowedModel('gemini-4-hydrogen'), 'gemini-4-hydrogen');
 const out = {};
 const api = await import('../api/ask.js');
 const post = body => api.POST(new Request('http://x/api/ask', {method: 'POST', body: JSON.stringify(body)}));
-const readLines = async res => (await res.text()).trim().split('\n').map(l => JSON.parse(l));
+const parseStreamLine = raw => {
+  const t = String(raw || '').trim();
+  if (!t || t.startsWith(':') || t.startsWith('event:') || t.startsWith('id:') || t.startsWith('retry:')) return null;
+  const p = t.startsWith('data:') ? t.slice(5).trim() : t;
+  return p && p !== '[DONE]' ? JSON.parse(p) : null;
+};
+const readLines = async res => (await res.text()).split('\n').map(parseStreamLine).filter(Boolean);
 const last = async b => readLines(await post(b));
 
 // 1. 即使存在舊引擎 Key（OPENROUTER/MISTRAL/GROQ），缺 GEMINI_API_KEY 仍回傳未設定
@@ -357,11 +363,14 @@ out.chineseFlags = [
   'moonshotai/kimi-k2:free', 'minimax/minimax-m2:free', 'particle-ai/particle-1:free'
 ].every(isChineseModel);
 
-// 4. 單一引擎附圖 SSE 串流：檢查 wire JSON payload（thinkingLevel: MEDIUM, maxOutputTokens: 65536, 無禁傳參數）
+// 4. 單一引擎附圖 SSE 串流：檢查 wire JSON payload（thinkingLevel: MEDIUM, maxOutputTokens: 16384, 無禁傳參數）與 SSE 標頭
 let b0 = seen.length;
 const r = await post({pass: 'secret', prompt: '提問', images: [{type: 'image/png', data: 'AAAA'}]});
 out.okStatus = r.status;
 out.okHeaders = {
+  contentType: r.headers.get('content-type'),
+  cacheControl: r.headers.get('cache-control'),
+  accelBuffering: r.headers.get('x-accel-buffering'),
   tier: r.headers.get('x-retrieval-tier'),
   pool: r.headers.get('x-provider-pool'),
   provider: r.headers.get('x-reasoning-provider'),
@@ -380,7 +389,7 @@ out.primaryReq = {
   hasImg: hasImgPart(req.body)
 };
 
-// 5. 真實零緩衝即時串流驗證：thinking 須先於 Gemini 回傳標頭抵達，chunk 1 須先於 Gemini 送出 chunk 2 抵達
+// 5. 真實零緩衝即時 SSE 串流驗證：thinking 須先於 Gemini 回傳標頭抵達，chunk 1 須先於 Gemini 送出 chunk 2 抵達
 mode = 'slow_stream';
 streamTimings = {tThinking: 0, tChunk1: 0, tChunk2: 0, geminiHeadersSentAt: 0, geminiChunk2SentAt: 0};
 const slowRes = await post({pass: 'secret', prompt: '串流即時性測試'});
@@ -394,10 +403,10 @@ for (;;) {
   slowBuf += slowDec.decode(value, {stream: true});
   let idx;
   while ((idx = slowBuf.indexOf('\n')) >= 0) {
-    const line = slowBuf.slice(0, idx).trim();
+    const line = slowBuf.slice(0, idx);
     slowBuf = slowBuf.slice(idx + 1);
-    if (!line) continue;
-    const obj = JSON.parse(line);
+    const obj = parseStreamLine(line);
+    if (!obj) continue;
     const now = performance.now();
     if (obj.status === 'thinking' && !streamTimings.tThinking) streamTimings.tThinking = now;
     if (obj.t && obj.t.includes('第一段') && !streamTimings.tChunk1) streamTimings.tChunk1 = now;
@@ -407,25 +416,32 @@ for (;;) {
 out.streamTimings = streamTimings;
 mode = 'ok';
 
-// 6. GEMINI_THINKING 鎖定測試（即使環境變數殘留 low 或 minimal，仍一律鎖定為 MEDIUM）
+// 6. 思考檔位測試：殘留環境變數 GEMINI_THINKING=low 不可靜默降檔；手動帶 thinkingLevel: 'low' 才切換 LOW；無效 minimal 安全退回 MEDIUM
 process.env.GEMINI_THINKING = 'low';
 b0 = seen.length;
-const lowLines = await last({pass: 'secret', prompt: '舊環境變數鎖定測試'});
-out.thinkingLowLocked = {
+const envLines = await last({pass: 'secret', prompt: '舊環境變數不靜默降檔測試'});
+out.thinkingEnvNoSilentDowngrade = {
   getLevel: (await api.GET().json()).thinkingLevel,
   wireLevel: seen.slice(b0).find(x => isGeminiPath(x.path))?.body?.generationConfig?.thinkingConfig?.thinkingLevel,
-  doneLevel: lowLines.at(-1)?.thinkingLevel
+  doneLevel: envLines.at(-1)?.thinkingLevel
 };
-process.env.GEMINI_THINKING = 'minimal';
+delete process.env.GEMINI_THINKING;
+
 b0 = seen.length;
-const minLines = await last({pass: 'secret', prompt: '無效 minimal 鎖定測試'});
+const manualLowLines = await last({pass: 'secret', prompt: '手動極速檔位測試', thinkingLevel: 'low'});
+out.thinkingManualLow = {
+  wireLevel: seen.slice(b0).find(x => isGeminiPath(x.path))?.body?.generationConfig?.thinkingConfig?.thinkingLevel,
+  doneLevel: manualLowLines.at(-1)?.thinkingLevel
+};
+
+b0 = seen.length;
+const minLines = await last({pass: 'secret', prompt: '無效 minimal 鎖定測試', thinkingLevel: 'minimal'});
 out.thinkingMinimalFallback = {
   wireLevel: seen.slice(b0).find(x => isGeminiPath(x.path))?.body?.generationConfig?.thinkingConfig?.thinkingLevel,
   doneLevel: minLines.at(-1)?.thinkingLevel
 };
-delete process.env.GEMINI_THINKING;
 
-// 7. light: true（十種視覺筆記）仍走 gemini-4-hydrogen（MEDIUM、65536）
+// 7. light: true（十種視覺筆記）仍走 gemini-4-hydrogen（MEDIUM、16384）
 b0 = seen.length;
 const lightLines = await last({pass: 'secret', prompt: '整理提問', light: true});
 const lReq = seen.slice(b0).find(x => isGeminiPath(x.path))?.body || {};
@@ -568,67 +584,35 @@ out.modeAImageSkip = {
   sentPrompt: maLlm ? msgText(maLlm.body) : ''
 };
 
+// 模式 B（拆書主流程）：無論附圖或純文字書名、預設 medium 或手動 low，皆嚴禁偷塞外部檢索請求（0 次 Stage 1，單次點擊僅 1 次 Gemini 呼叫）
 b4 = seen.length;
 const mbPrompt = '你是閱讀協作者\n這是書籍拆解分析（封面、目錄、封底或內頁；支援 1–3 張相片或純文字書名）。用戶未讀完內文，沒有重述。\n用戶指明的篩書書名／線索：刻意練習\n開頭極簡辨識列（區塊 0，不要加【】標題）：';
 const mbRes = await post({pass: 'secret', prompt: mbPrompt, images: [{type: 'image/png', data: 'AAAA'}], search: true, mode: 'B', query: '刻意練習'});
-await readLines(mbRes);
+const mbLines = await readLines(mbRes);
 const mbLlm = seen.slice(b4).find(x => isGeminiPath(x.path));
-out.modeBCoverSerpApi = {
+out.modeBDirectCover = {
   tierHeader: mbRes.headers.get('x-retrieval-tier'),
-  serpApiCalled: seen.slice(b4).some(x => x.path.startsWith('/serpapi')),
+  s1Calls: seen.slice(b4).filter(x => isStage1Path(x.path)).length,
+  llmCalls: seen.slice(b4).filter(x => isLlmPath(x.path)).length,
   hasInlineImage: mbLlm ? hasImgPart(mbLlm.body) : false,
   thinkingLevel: mbLlm?.body?.generationConfig?.thinkingConfig?.thinkingLevel,
   maxOutputTokens: mbLlm?.body?.generationConfig?.maxOutputTokens,
-  sentPrompt: mbLlm ? msgText(mbLlm.body) : ''
+  done: mbLines.at(-1)
 };
 delete process.env.SERPAPI_API_KEY;
 
-s1Mode = 'rich';
-const mbDdgRes = await post({pass: 'secret', prompt: mbPrompt, images: [{type: 'image/png', data: 'AAAA'}], search: true});
-await readLines(mbDdgRes);
-out.modeBCoverPromptHint = {tierHeader: mbDdgRes.headers.get('x-retrieval-tier')};
-
 b4 = seen.length;
-const mbTextRes = await post({pass: 'secret', prompt: mbPrompt, images: [], search: true, mode: 'B', query: '刻意練習'});
-await readLines(mbTextRes);
+const mbTextRes = await post({pass: 'secret', prompt: mbPrompt, images: [], search: false, mode: 'B', query: '刻意練習', thinkingLevel: 'low'});
+const mbTextLines = await readLines(mbTextRes);
 const mbTextLlm = seen.slice(b4).find(x => isGeminiPath(x.path));
-out.modeBTextOnly = {
+out.modeBDirectTextLow = {
   tierHeader: mbTextRes.headers.get('x-retrieval-tier'),
+  s1Calls: seen.slice(b4).filter(x => isStage1Path(x.path)).length,
   llmCalls: seen.slice(b4).filter(x => isLlmPath(x.path)).length,
   hasInlineImage: mbTextLlm ? hasImgPart(mbTextLlm.body) : false,
   thinkingLevel: mbTextLlm?.body?.generationConfig?.thinkingConfig?.thinkingLevel,
   maxOutputTokens: mbTextLlm?.body?.generationConfig?.maxOutputTokens,
-  sentPrompt: mbTextLlm ? msgText(mbTextLlm.body) : ''
-};
-
-b4 = seen.length;
-const mbNoTitlePrompt = '你是閱讀協作者\n這是書籍拆解分析（封面、目錄、封底或內頁；支援 1–3 張相片或純文字書名）。用戶未讀完內文，沒有重述。\n附圖共 1 張。';
-const mbNoTitleRes = await post({pass: 'secret', prompt: mbNoTitlePrompt, images: [{type: 'image/png', data: 'AAAA'}], search: true, mode: 'B'});
-await mbNoTitleRes.text();
-const mbNoTitleLlm = seen.slice(b4).find(x => isGeminiPath(x.path));
-out.modeBNoTitleNoLeak = {
-  tierHeader: mbNoTitleRes.headers.get('x-retrieval-tier'),
-  s1Calls: seen.slice(b4).filter(x => isStage1Path(x.path)).length,
-  sentPrompt: mbNoTitleLlm ? msgText(mbNoTitleLlm.body) : ''
-};
-
-s1Mode = 'l0only';
-b4 = seen.length;
-const mbL0Res = await post({pass: 'secret', prompt: mbPrompt, images: [{type: 'image/png', data: 'AAAA'}], search: true, mode: 'B', query: '刻意練習'});
-await readLines(mbL0Res);
-const mbL0Llm = seen.slice(b4).find(x => isGeminiPath(x.path));
-out.modeBL0Gate = {
-  tierHeader: mbL0Res.headers.get('x-retrieval-tier'),
-  sentPrompt: mbL0Llm ? msgText(mbL0Llm.body) : ''
-};
-
-s1Mode = 'empty';
-b4 = seen.length;
-const mbMissRes = await post({pass: 'secret', prompt: mbPrompt, images: [{type: 'image/png', data: 'AAAA'}], search: true, mode: 'B', query: '不存在的冷門自費出版2099'});
-await readLines(mbMissRes);
-out.modeBCoverMissFallback = {
-  tierHeader: mbMissRes.headers.get('x-retrieval-tier'),
-  llmCalls: seen.slice(b4).filter(x => isLlmPath(x.path)).length
+  done: mbTextLines.at(-1)
 };
 
 // 全域確認：絕未呼叫 OpenRouter / Mistral / Groq
@@ -647,7 +631,8 @@ assert.equal(out.cfg.model, 'gemini-4-hydrogen');
 assert.equal(out.cfg.modelName, 'Gemini 4 Hydrogen');
 assert.equal(out.cfg.thinkingLevel, 'medium');
 assert.equal(out.cfg.digestThinkingLevel, 'medium');
-assert.equal(out.cfg.maxOutputTokens, 65536);
+assert.deepEqual(out.cfg.allowedThinkingLevels, ['medium', 'low']);
+assert.equal(out.cfg.maxOutputTokens, 16384);
 assert.equal(out.cfg.region, 'iad1');
 assert.equal(out.cfg.maxDuration, 180);
 assert.equal(out.cfg.serverTimeoutMs, 165000);
@@ -666,14 +651,27 @@ assert.equal(out.chineseFlags, true);
 assert.equal(out.blockedModelLlmCalls, 0);
 assert.ok(out.blockedModelChecks.every(x => x.threw && x.http === 400 && x.error === 'model_not_allowed'));
 assert.equal(out.okStatus, 200);
-assert.deepEqual(out.okHeaders, {tier: 'user_text', pool: 'gemini', provider: 'gemini', model: 'gemini-4-hydrogen', thinkingLevel: 'medium'});
-assert.deepEqual(out.lines[0], {status: 'thinking', model: 'gemini-4-hydrogen', thinkingLevel: 'medium'});
+assert.equal(out.okHeaders.contentType, 'text/event-stream; charset=utf-8');
+assert.equal(out.okHeaders.cacheControl, 'no-cache, no-transform');
+assert.equal(out.okHeaders.accelBuffering, 'no');
+assert.equal(out.okHeaders.tier, 'user_text');
+assert.equal(out.okHeaders.pool, 'gemini');
+assert.equal(out.okHeaders.provider, 'gemini');
+assert.equal(out.okHeaders.model, 'gemini-4-hydrogen');
+assert.equal(out.okHeaders.thinkingLevel, 'medium');
+assert.equal(out.lines[0].status, 'thinking');
+assert.equal(out.lines[0].model, 'gemini-4-hydrogen');
+assert.equal(out.lines[0].thinkingLevel, 'medium');
+assert.equal(out.lines[0].ttftMs, null);
+assert.equal(typeof out.lines[0].elapsedMs, 'number');
 assert.ok(out.primaryReq.path.includes('/gemini/v1/models/gemini-4-hydrogen:streamGenerateContent'));
 assert.equal(out.primaryReq.hasApiKey, true);
 assert.deepEqual(out.primaryReq.thinkingConfig, {thinkingLevel: 'MEDIUM'});
-assert.equal(out.primaryReq.maxOutputTokens, 65536);
+assert.equal(out.primaryReq.maxOutputTokens, 16384);
 assert.equal(out.primaryReq.hasForbiddenParams, false);
 assert.equal(out.primaryReq.hasImg, true);
+const firstTextFrame = out.lines.find(x => x.t);
+assert.equal(typeof firstTextFrame.ttftMs, 'number');
 const combinedText = out.lines.map(x => x.t || '').join('');
 assert.ok(combinedText.includes('[未驗證—缺來源]'));
 assert.equal(out.lines.at(-1).done, true);
@@ -682,21 +680,25 @@ assert.equal(out.lines.at(-1).model, 'gemini-4-hydrogen-20261112');
 assert.equal(out.lines.at(-1).requestedModel, 'gemini-4-hydrogen');
 assert.equal(out.lines.at(-1).thinkingLevel, 'medium');
 assert.equal(out.lines.at(-1).status, 200);
+assert.equal(typeof out.lines.at(-1).ttftMs, 'number');
 assert.equal(typeof out.lines.at(-1).elapsedMs, 'number');
+assert.ok(out.lines.at(-1).elapsedMs >= out.lines.at(-1).ttftMs);
 
-// 即時零緩衝串流斷言
+// 即時零緩衝 SSE 串流斷言
 assert.ok(out.streamTimings.tThinking > 0 && out.streamTimings.geminiHeadersSentAt > 0);
 assert.ok(out.streamTimings.tThinking < out.streamTimings.geminiHeadersSentAt, 'thinking event must arrive BEFORE Gemini sends headers');
 assert.ok(out.streamTimings.tChunk1 > 0 && out.streamTimings.geminiChunk2SentAt > 0);
 assert.ok(out.streamTimings.tChunk1 < out.streamTimings.geminiChunk2SentAt, 'chunk 1 must arrive BEFORE Gemini sends chunk 2');
 
-assert.equal(out.thinkingLowLocked.getLevel, 'medium');
-assert.equal(out.thinkingLowLocked.wireLevel, 'MEDIUM');
-assert.equal(out.thinkingLowLocked.doneLevel, 'medium');
+assert.equal(out.thinkingEnvNoSilentDowngrade.getLevel, 'medium');
+assert.equal(out.thinkingEnvNoSilentDowngrade.wireLevel, 'MEDIUM');
+assert.equal(out.thinkingEnvNoSilentDowngrade.doneLevel, 'medium');
+assert.equal(out.thinkingManualLow.wireLevel, 'LOW');
+assert.equal(out.thinkingManualLow.doneLevel, 'low');
 assert.equal(out.thinkingMinimalFallback.wireLevel, 'MEDIUM');
 assert.equal(out.thinkingMinimalFallback.doneLevel, 'medium');
 assert.equal(out.lightReq.thinkingLevel, 'MEDIUM');
-assert.equal(out.lightReq.maxOutputTokens, 65536);
+assert.equal(out.lightReq.maxOutputTokens, 16384);
 assert.equal(out.lightReq.done.thinkingLevel, 'medium');
 
 assert.equal(out.long.truncated, true);
@@ -725,12 +727,13 @@ assert.equal(out.err404.last.status, 404);
 assert.equal(out.timeout.last.error, 'server_timeout');
 assert.equal(out.timeout.last.status, 504);
 assert.equal(out.timeout.last.thinkingLevel, 'medium');
+assert.equal(out.timeout.last.ttftMs, null);
 assert.equal(typeof out.timeout.last.elapsedMs, 'number');
 assert.ok(!String(out.timeout.last.detail || '').includes('This operation was aborted'));
 assert.equal(out.timeout.llmCalls, 1);
 assert.equal(out.legacyCalls, 0);
 
-// Stage 1 斷言
+// Stage 1 與模式 B 直連斷言
 assert.equal(out.shortCircuit.tierHeader, 'short_circuit');
 assert.equal(out.shortCircuit.llmCalls, 0);
 assert.ok(out.shortCircuit.text.includes('辨識把握度：低'));
@@ -743,7 +746,7 @@ assert.ok(out.shortCircuit.text.includes('[未驗證—缺來源]'));
 assert.equal(out.userTextBranch.tierHeader, 'user_text');
 assert.equal(out.userTextBranch.s1Calls, 0);
 assert.equal(out.userTextBranch.thinkingLevel, 'MEDIUM');
-assert.equal(out.userTextBranch.maxOutputTokens, 65536);
+assert.equal(out.userTextBranch.maxOutputTokens, 16384);
 assert.equal(out.userTextBranch.done.thinkingLevel, 'medium');
 assert.ok(out.userTextBranch.sentPrompt.includes('[讀者貼入原文]'));
 assert.equal(out.urlJinaBranch.tierHeader, 'url_jina');
@@ -758,25 +761,19 @@ assert.equal(out.l0RichSkipL1.tierHeader, 'L0');
 assert.equal(out.l0RichSkipL1.ddgCalls, 0);
 assert.equal(out.modeAImageSkip.tierHeader, 'user_text');
 assert.equal(out.modeAImageSkip.s1Calls, 0);
-assert.equal(out.modeBCoverSerpApi.tierHeader, 'cover+L0+L1(serpapi+jina)');
-assert.equal(out.modeBCoverSerpApi.serpApiCalled, true);
-assert.equal(out.modeBCoverSerpApi.hasInlineImage, true);
-assert.equal(out.modeBCoverSerpApi.thinkingLevel, 'MEDIUM');
-assert.equal(out.modeBCoverSerpApi.maxOutputTokens, 65536);
-assert.equal(out.modeBCoverPromptHint.tierHeader, 'cover+L0+L1(ddg+jina)');
-assert.equal(out.modeBTextOnly.tierHeader, 'L0+L1(ddg+jina)');
-assert.equal(out.modeBTextOnly.llmCalls, 1);
-assert.equal(out.modeBTextOnly.hasInlineImage, false);
-assert.equal(out.modeBTextOnly.thinkingLevel, 'MEDIUM');
-assert.equal(out.modeBTextOnly.maxOutputTokens, 65536);
-assert.equal(out.modeBNoTitleNoLeak.tierHeader, 'user_text');
-assert.equal(out.modeBNoTitleNoLeak.s1Calls, 0);
-assert.ok(out.modeBNoTitleNoLeak.sentPrompt.includes('模式 B 附圖拆書分析'));
-assert.ok(!out.modeBNoTitleNoLeak.sentPrompt.includes('一律標註 [未驗證—缺來源] 並硬拒答'));
-assert.equal(out.modeBL0Gate.tierHeader, 'cover+L0');
-assert.ok(out.modeBL0Gate.sentPrompt.includes('僅命中 L0 公共書目底盤'));
-assert.ok(out.modeBL0Gate.sentPrompt.includes('以區塊 0 的「辨識把握度」把關'));
-assert.equal(out.modeBCoverMissFallback.tierHeader, 'user_text');
-assert.equal(out.modeBCoverMissFallback.llmCalls, 1);
+assert.equal(out.modeBDirectCover.tierHeader, 'direct');
+assert.equal(out.modeBDirectCover.s1Calls, 0);
+assert.equal(out.modeBDirectCover.llmCalls, 1);
+assert.equal(out.modeBDirectCover.hasInlineImage, true);
+assert.equal(out.modeBDirectCover.thinkingLevel, 'MEDIUM');
+assert.equal(out.modeBDirectCover.maxOutputTokens, 16384);
+assert.equal(typeof out.modeBDirectCover.done.ttftMs, 'number');
+assert.equal(out.modeBDirectTextLow.tierHeader, 'direct');
+assert.equal(out.modeBDirectTextLow.s1Calls, 0);
+assert.equal(out.modeBDirectTextLow.llmCalls, 1);
+assert.equal(out.modeBDirectTextLow.hasInlineImage, false);
+assert.equal(out.modeBDirectTextLow.thinkingLevel, 'LOW');
+assert.equal(out.modeBDirectTextLow.maxOutputTokens, 16384);
+assert.equal(out.modeBDirectTextLow.done.thinkingLevel, 'low');
 
 console.log(JSON.stringify(out));

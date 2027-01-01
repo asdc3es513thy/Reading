@@ -47,8 +47,8 @@ class ProviderError extends Error {
 const short = m => String(m || '').replace(/\s+/g, ' ').slice(0, 280);
 const normDash = s => String(s || '').replace(/\[未驗證[—\-–―]+缺來源\]/g, '[未驗證—缺來源]');
 const httpStatusOf = e => (e && typeof e.status === 'number' && e.status > 0) ? e.status : 0;
-function resolveApiThinking(light = false) {
-  const level = resolveThinkingLevel(process.env.GEMINI_THINKING, light);
+function resolveApiThinking(requestedLevel = '', light = false) {
+  const level = resolveThinkingLevel(requestedLevel, light);
   const apiLevel = (ThinkingLevel && ThinkingLevel[level]) || level;
   return {apiLevel, displayLevel: String(apiLevel).toLowerCase()};
 }
@@ -61,8 +61,9 @@ export function GET() {
     providers: hasEnv('GEMINI_API_KEY') ? [GEMINI_MODEL.provider] : [],
     model: GEMINI_MODEL.id,
     modelName: GEMINI_MODEL.label,
-    thinkingLevel: resolveApiThinking(false).displayLevel,
-    digestThinkingLevel: resolveApiThinking(true).displayLevel,
+    thinkingLevel: resolveApiThinking('', false).displayLevel,
+    digestThinkingLevel: resolveApiThinking('', true).displayLevel,
+    allowedThinkingLevels: GEMINI_MODEL.validThinkingLevels.map(x => x.toLowerCase()),
     maxOutputTokens: GEMINI_MODEL.maxOutputTokens,
     region: VERCEL_REGION,
     maxDuration,
@@ -78,9 +79,9 @@ export async function POST(request) {
   const reqStarted = Date.now();
   const elapsedMs = () => Math.max(0, Date.now() - reqStarted);
   const reqDeadline = reqStarted + (Number(process.env.TOTAL_BUDGET_MS) || TOTAL_BUDGET_MS);
-  const defaultThinking = resolveApiThinking(false);
+  const defaultThinking = resolveApiThinking('', false);
   const earlyErr = (status, error, extra = {}) => json(status, {
-    error, model: GEMINI_MODEL.id, thinkingLevel: defaultThinking.displayLevel, status, elapsedMs: elapsedMs(), ...extra
+    error, model: GEMINI_MODEL.id, thinkingLevel: defaultThinking.displayLevel, status, ttftMs: null, elapsedMs: elapsedMs(), ...extra
   });
   if (!configured()) return earlyErr(503, 'not_configured');
   let body;
@@ -97,7 +98,8 @@ export async function POST(request) {
   const search = body.search === true, light = body.light === true;
   const reqMode = typeof body.mode === 'string' ? body.mode.trim().toUpperCase() : '';
   const requestedModel = typeof body.model === 'string' ? body.model.trim() : '';
-  const reqThinking = resolveApiThinking(light);
+  const requestedThinking = typeof body.thinkingLevel === 'string' ? body.thinkingLevel.trim() : '';
+  const reqThinking = resolveApiThinking(requestedThinking, light);
   const appliedLevel = reqThinking.apiLevel;
   const levelLower = reqThinking.displayLevel;
 
@@ -111,6 +113,7 @@ export async function POST(request) {
         model: requestedModel,
         thinkingLevel: levelLower,
         status: 400,
+        ttftMs: null,
         elapsedMs: elapsedMs(),
         detail: short(e && e.message)
       });
@@ -118,49 +121,62 @@ export async function POST(request) {
   }
 
   const prompt = normDash(rawPrompt);
+  const isModeBRequest = reqMode === 'B' || /這是書籍拆解分析|這是封面、目錄或前言，用途是篩書。/.test(prompt);
   const enc = new TextEncoder();
-  const ndjson = (lines, headers) => new Response(lines.map(o => JSON.stringify(o) + '\n').join(''), {status: 200, headers});
+  const sseFrame = o => 'data: ' + JSON.stringify(o) + '\n\n';
+  const sseHeaders = {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-cache, no-transform',
+    'x-accel-buffering': 'no'
+  };
+  const sse = (lines, headers) => new Response(lines.map(sseFrame).join(''), {status: 200, headers});
 
-  // ---------- Stage 1：零成本獨立檢索與確定性事實閘門 ----------
+  // ---------- Stage 1：模式 B（拆書主流程）直連 Gemini，零多餘外部請求；其餘視 search 旗標走獨立檢索 ----------
   let s1;
-  try {
-    s1 = await runStage1({prompt, images, search, light, signal: request.signal, explicitQuery: typeof body.query === 'string' ? body.query : '', reqMode});
-  } catch (e) {
-    if (request.signal && request.signal.aborted) {
-      return ndjson(
-        [{error: 'cancelled', model: GEMINI_MODEL.id, thinkingLevel: levelLower, status: 0, elapsedMs: elapsedMs()}],
-        {'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store', 'x-retrieval-tier': 'cancelled', 'x-reasoning-provider': 'none', 'x-thinking-level': levelLower}
-      );
+  if (reqMode === 'B') {
+    s1 = {tier: 'direct', shortCircuit: false, l0Only: false, evidenceBlock: '', sources: []};
+  } else {
+    try {
+      s1 = await runStage1({prompt, images, search, light, signal: request.signal, explicitQuery: typeof body.query === 'string' ? body.query : '', reqMode});
+    } catch (e) {
+      if (request.signal && request.signal.aborted) {
+        return sse(
+          [{error: 'cancelled', model: GEMINI_MODEL.id, thinkingLevel: levelLower, status: 0, ttftMs: null, elapsedMs: elapsedMs()}],
+          {...sseHeaders, 'x-retrieval-tier': 'cancelled', 'x-reasoning-provider': 'none', 'x-thinking-level': levelLower}
+        );
+      }
+      s1 = {tier: images.length ? 'user_text' : 'short_circuit', shortCircuit: !images.length && search && !light, evidenceBlock: '', sources: [], refusalText: buildShortCircuitText('', false)};
     }
-    s1 = {tier: images.length ? 'user_text' : 'short_circuit', shortCircuit: !images.length && search && !light, evidenceBlock: '', sources: [], refusalText: buildShortCircuitText('', false)};
   }
 
   const baseHeaders = {
-    'content-type': 'application/x-ndjson; charset=utf-8',
-    'cache-control': 'no-store',
+    ...sseHeaders,
     'x-retrieval-tier': s1.tier,
     'x-provider-pool': s1.shortCircuit ? 'none' : GEMINI_MODEL.provider
   };
 
   // 零來源確定性短路：絕不呼叫 Stage 2
   if (s1.shortCircuit) {
-    return ndjson([
-      {t: s1.refusalText},
+    const scElapsed = elapsedMs();
+    return sse([
+      {t: s1.refusalText, ttftMs: scElapsed},
       {
         done: true, truncated: false, stop: 'short_circuit', sources: [],
         provider: 'none', model: 'short_circuit', thinkingLevel: levelLower,
-        status: 200, elapsedMs: elapsedMs(), retrieval: 'short_circuit', skipped: [],
-        debug: {retrieval: 'short_circuit', provider: 'none', model: 'short_circuit', thinkingLevel: levelLower, status: 200, elapsedMs: elapsedMs(), evidenceChars: 0}
+        status: 200, ttftMs: scElapsed, elapsedMs: scElapsed, retrieval: 'short_circuit', skipped: [],
+        debug: {retrieval: 'short_circuit', provider: 'none', model: 'short_circuit', thinkingLevel: levelLower, status: 200, ttftMs: scElapsed, elapsedMs: scElapsed, evidenceChars: 0}
       }
     ], {...baseHeaders, 'x-reasoning-provider': 'none', 'x-reasoning-model': 'short_circuit', 'x-thinking-level': levelLower});
   }
 
-  // ---------- Stage 2：Google 官方 Gemini 4 Hydrogen（立即建立串流，零緩衝轉發）----------
-  const isModeBRequest = reqMode === 'B' || /這是書籍拆解分析|這是封面、目錄或前言，用途是篩書。/.test(prompt);
-  const stage2Prompt = light ? prompt
+  // ---------- Stage 2：Google 官方 Gemini 4 Hydrogen（立即建立 SSE 串流，零緩衝轉發）----------
+  const stage2Prompt = (light || s1.tier === 'direct') ? prompt
     : s1.evidenceBlock ? s1.evidenceBlock + '\n\n' + prompt
     : (search && s1.tier === 'user_text') ? (isModeBRequest && images.length ? MODE_B_IMAGE_NOTE : USER_SOURCE_NOTE) + prompt
     : prompt;
+
+  let firstTokenAt = 0;
+  const ttftMs = () => (firstTokenAt > 0 ? Math.max(0, firstTokenAt - reqStarted) : null);
 
   const errPayload = (e, fallbackModel) => {
     const modelId = (e && e.model) || fallbackModel || GEMINI_MODEL.id;
@@ -169,6 +185,7 @@ export async function POST(request) {
       model: modelId,
       thinkingLevel: levelLower,
       status: httpStatusOf(e),
+      ttftMs: ttftMs(),
       elapsedMs: elapsedMs(),
       detail: detailOf(e, modelId),
       retrieval: s1.tier
@@ -199,7 +216,7 @@ export async function POST(request) {
       const send = o => {
         if (closed) return;
         try {
-          ctl.enqueue(enc.encode(JSON.stringify(o) + '\n'));
+          ctl.enqueue(enc.encode(sseFrame(o)));
           lastEmit = Date.now();
         } catch (e) {
           closed = true;
@@ -211,17 +228,17 @@ export async function POST(request) {
         else request.signal.addEventListener('abort', onReqAbort, {once: true});
       }
 
-      // 立即送出首個 thinking 狀態幀，不等 Google 回傳標頭即吐出 HTTP 200 與串流位元組
-      send({status: 'thinking', model: GEMINI_MODEL.id, thinkingLevel: levelLower});
+      // 立即送出首個 SSE thinking 狀態幀，不等 Google 回傳標頭即吐出 HTTP 200 與串流位元組
+      send({status: 'thinking', model: GEMINI_MODEL.id, thinkingLevel: levelLower, ttftMs: null, elapsedMs: elapsedMs()});
       keepAlive = setInterval(() => {
         if (!closed && Date.now() - lastEmit >= KEEPALIVE_MS - 200) {
-          send({status: 'thinking', model: GEMINI_MODEL.id, thinkingLevel: levelLower});
+          send({status: 'thinking', model: GEMINI_MODEL.id, thinkingLevel: levelLower, ttftMs: ttftMs(), elapsedMs: elapsedMs()});
         }
       }, KEEPALIVE_MS);
 
       try {
         if (streamAbort.signal.aborted) {
-          send({error: 'cancelled', model: GEMINI_MODEL.id, thinkingLevel: levelLower, status: 0, elapsedMs: elapsedMs(), retrieval: s1.tier});
+          send({error: 'cancelled', model: GEMINI_MODEL.id, thinkingLevel: levelLower, status: 0, ttftMs: ttftMs(), elapsedMs: elapsedMs(), retrieval: s1.tier});
           return;
         }
         const rem = Math.max(2500, reqDeadline - Date.now());
@@ -230,24 +247,32 @@ export async function POST(request) {
         for await (const ev of opened.events) {
           if (closed) break;
           if (!ev) continue;
-          if (ev.t) send({t: normDash(ev.t)});
+          if (ev.t) {
+            if (!firstTokenAt) {
+              firstTokenAt = Date.now();
+              send({t: normDash(ev.t), ttftMs: ttftMs()});
+            } else {
+              send({t: normDash(ev.t)});
+            }
+          }
           else if (ev.end) {
             const resolvedModel = ev.model || opened.model || GEMINI_MODEL.id;
             if (ev.refused) {
-              send({error: 'refused', detail: `${resolvedModel} 內容遭安全過濾`, model: resolvedModel, thinkingLevel: sentThinkingLevel, status: 200, elapsedMs: elapsedMs(), retrieval: s1.tier});
+              send({error: 'refused', detail: `${resolvedModel} 內容遭安全過濾`, model: resolvedModel, thinkingLevel: sentThinkingLevel, status: 200, ttftMs: ttftMs(), elapsedMs: elapsedMs(), retrieval: s1.tier});
             } else {
               const mergedSources = dedupeSources([...(s1.sources || []), ...(ev.sources || [])]);
               const doneElapsed = elapsedMs();
+              const doneTtft = ttftMs();
               send({
                 done: true, truncated: !!ev.truncated, stop: ev.stop || '',
                 sources: mergedSources, provider: GEMINI_MODEL.provider, model: resolvedModel,
                 requestedModel: GEMINI_MODEL.id, thinkingLevel: sentThinkingLevel,
-                status: 200, elapsedMs: doneElapsed,
+                status: 200, ttftMs: doneTtft, elapsedMs: doneElapsed,
                 retrieval: s1.tier, skipped: [],
                 debug: {
                   retrieval: s1.tier, provider: GEMINI_MODEL.provider, model: resolvedModel,
                   requestedModel: GEMINI_MODEL.id, thinkingLevel: sentThinkingLevel,
-                  status: 200, elapsedMs: doneElapsed,
+                  status: 200, ttftMs: doneTtft, elapsedMs: doneElapsed,
                   maxOutputTokens: light ? GEMINI_MODEL.digestMaxOutputTokens : GEMINI_MODEL.maxOutputTokens,
                   evidenceChars: s1.evidenceBlock ? s1.evidenceBlock.length : 0
                 }
@@ -257,7 +282,7 @@ export async function POST(request) {
         }
       } catch (e) {
         if (streamAbort.signal.aborted) {
-          send({error: 'cancelled', model: GEMINI_MODEL.id, thinkingLevel: levelLower, status: 0, elapsedMs: elapsedMs(), retrieval: s1.tier});
+          send({error: 'cancelled', model: GEMINI_MODEL.id, thinkingLevel: levelLower, status: 0, ttftMs: ttftMs(), elapsedMs: elapsedMs(), retrieval: s1.tier});
         } else {
           send(errPayload(e, GEMINI_MODEL.id));
         }
@@ -923,12 +948,12 @@ async function openGemini(images, prompt, outerSignal, light, remMs, appliedLeve
   if (process.env.GEMINI_BASE_URL) httpOptions.baseUrl = process.env.GEMINI_BASE_URL;
   const ai = new GoogleGenAI({apiKey: process.env.GEMINI_API_KEY.trim(), httpOptions});
   const parts = [...images.map(im => ({inlineData: {mimeType: im.type, data: im.data}})), {text: prompt}];
-  const thinkingLevel = appliedLevel || resolveApiThinking(light).apiLevel;
+  const thinkingLevel = appliedLevel || resolveApiThinking('', light).apiLevel;
   const maxOutputTokens = light ? GEMINI_MODEL.digestMaxOutputTokens : GEMINI_MODEL.maxOutputTokens;
   const baseTimeout = Number(process.env.PROVIDER_TIMEOUT_MS) || GEMINI_TIMEOUT_MS;
   const timeoutMs = remMs ? Math.min(baseTimeout, remMs) : baseTimeout;
   const model = GEMINI_MODEL.id;
-  // gemini-4-hydrogen 鎖定 thinkingLevel: "MEDIUM"；不可傳 thinkingBudget、MINIMAL、temperature、topP、topK 或 candidateCount
+  // gemini-4-hydrogen 預設 thinkingLevel: "MEDIUM"，僅允許手動切換 "LOW"；不可傳 thinkingBudget、MINIMAL、temperature、topP、topK 或 candidateCount
   const config = {maxOutputTokens, thinkingConfig: {thinkingLevel}};
 
   const {signal, cleanup} = makeScopedSignal(timeoutMs, outerSignal);

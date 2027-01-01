@@ -9,13 +9,13 @@ export const GEMINI_MODEL = Object.freeze({
   modalities: Object.freeze(['text', 'image']),
   supportsImages: true,
   maxImages: 3,
-  // 思考檔位集中在此並鎖定為 'MEDIUM'；嚴禁傳入 'MINIMAL'、thinkingBudget 或降回低思考檔位
+  // 思考檔位集中在此：預設 'MEDIUM'（深度），僅允許用戶手動切換 'LOW'（極速）；嚴禁傳入 'MINIMAL'、thinkingBudget 或自動靜默降檔
   defaultThinking: 'MEDIUM',
   digestThinking: 'MEDIUM',
-  validThinkingLevels: Object.freeze(['MEDIUM']),
-  // 官方單次同步／串流輸出上限為 65536（>= 16384，含思考與正文總量，足夠完整輸出 6 個核心概念＋五步閱讀管線＋2 條蘇格拉底提問）
-  maxOutputTokens: 65536,
-  digestMaxOutputTokens: 65536,
+  validThinkingLevels: Object.freeze(['MEDIUM', 'LOW']),
+  // 單次串流輸出上限設為 16384（含思考與正文總量），避免在 MEDIUM 思考時無上限冗長生成導致逾時
+  maxOutputTokens: 16384,
+  digestMaxOutputTokens: 16384,
   // Vercel Fluid Compute Hobby 上限 300s；全鏈對齊 150–180 秒：後端單次呼叫 165s < 總預算 175s < Vercel maxDuration 180s = 前端逾時 180s，確保結構化 504 先於前端中斷送達
   maxDuration: 180,
   serverTimeoutMs: 165000,

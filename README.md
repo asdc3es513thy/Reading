@@ -10,8 +10,8 @@
 
 | | Claude 版（主力） | Vercel 網頁版 | GitHub 版（備用） |
 |---|---|---|---|
-| 打開 | Claude app → Artifacts →「睇書記錄」 | 你的 Vercel 網址 | https://asdc3es513thy.github.io/Reading/ |
-| 上載後答覆 | 自動（Claude） | 自動（單一引擎 Google 官方 `gemini-4-hydrogen`，不用中國 AI、不自動切換模型；輸入通行碼，經 `api/ask.js`） | 按「複製提問文字並儲存」，到 Claude 取得答覆，再在記錄上「貼上答覆」 |
+| 打開 | Claude app → Artifacts →「睇書記錄」 | https://reading-dusky.vercel.app/ | https://asdc3es513thy.github.io/Reading/ |
+| 上載後答覆 | 自動（Claude） | 自動（單一引擎 Google 官方 `gemini-4-hydrogen`，不用中國 AI、不自動降檔或切換模型；輸入通行碼，經 `api/ask.js`） | 按「複製提問文字並儲存」，到 Claude 取得答覆，再在記錄上「貼上答覆」 |
 | 記錄存放 | 你的 Claude 帳戶，換裝置仍在 | 只在該裝置的瀏覽器 | 只在該裝置的瀏覽器 |
 
 ### Vercel 網頁版設定
@@ -19,15 +19,15 @@
 在 Vercel 專案 → Settings → Environment Variables 加以下變數，然後 Redeploy：
 
 - `GEMINI_API_KEY`：Google 官方 Gemini API 金鑰（aistudio.google.com/apikey）。模型集中寫於 `api/models.js`：
-  - **單一引擎**：`gemini-4-hydrogen`（文字＋圖片；上限 `maxImages: 3`，所有拆書分析、核對、新書推介與手動「十種版式」整理均使用此模型，預設思考檔位 `MEDIUM`，`maxOutputTokens: 65536`）。
+  - **單一引擎**：`gemini-4-hydrogen`（文字＋圖片；上限 `maxImages: 3`，所有拆書分析、核對、新書推介與手動「十種版式」整理均使用此模型，預設思考檔位 `MEDIUM`（深度），可在「開始拆書分析」旁手動切換 `LOW`（極速），`maxOutputTokens: 16384`，嚴禁傳入 `thinkingBudget` 或 `MINIMAL`）。
   - 明確停用 OpenRouter／NVIDIA／Mistral／Gemma、所有 `:free` 模型，以及所有中國 AI 與中國權重衍生模型（Z.ai/GLM、DeepSeek、Qwen、Kimi、MiniMax、Particle-1 等）。
 - `APP_PASSCODE`：自訂通行碼。網址是公開的，沒有通行碼的人不能用你的額度。
-- 可選 `GEMINI_THINKING`：已鎖定僅允許 `medium`（預設 `medium`；即使舊環境變數殘留 `low` 或傳入無效 `minimal`，一律安全鎖定為 `medium`，不會降檔或觸發 400）。
-- 區域鎖定、即時串流與逾時：`vercel.json` 明確鎖定美國東岸 `iad1`（避開 `hkg1`），並將全鏈逾時對齊至 `150–180 秒`（`maxDuration: 180`、總預算 `175` 秒、後端單次呼叫 `165` 秒、前端 `AbortSignal.timeout` / `AbortController` `180` 秒；Vercel Fluid Compute Hobby 支援上限 300 秒）。`api/ask.js` 走 `streamGenerateContent` 串流保活，立即回傳 HTTP 200 串流並每 5 秒送出 `thinking` 心跳，正文零緩衝逐塊轉發，且停用 SDK 內部 429 重試迴圈（`retryOptions: { attempts: 1 }`）。
-- 單次拆書與純手動視覺筆記：模式 B（「開始拆書分析」）透過 1 次請求串流輸出頂部辨識列（區塊 0：`書名｜作者｜辨識把握度`，把握度不足時明確標示「資訊不足／無法確認」並停止硬編）與 3 大固定區塊，並支援 1–3 張多圖補拍（前端壓縮至最長邊 1600px、JPEG 0.82）。已移除自動生成勾選框與殘留自動觸發邏輯，「全書整理：十種版式」改為純手動按鈕（按下後循序 3 批 `4 + 4 + 2`、批間間隔 15 秒執行）。
-- 錯誤與狀態透明化（禁止靜默降級）：在 `reading-dusky.vercel.app` 及任何 `*.vercel.app` 部署網域一律強制啟用 Vercel 後端 API 直連模式（包含拆書主分析與手動十種視覺筆記）；即使 `/api/ask` 回報 `configured: false`、非 200、逾時或連線中斷，亦會明確顯示真實錯誤（實際模型名稱、實際送入 API 的思考檔位、HTTP 狀態碼與耗時），**絕不靜默退回 GitHub 複製模式**。注意：若要在 Vercel Preview 預覽網址直接測試，請在 Environment Variables 同時勾選 **Preview** 環境（或合併至 `main` 於 Production 使用）。
+- 思考檔位控制：預設一律為 `medium`（深度），不受舊環境變數靜默降檔；如需更低延遲可於「開始拆書分析」旁手動切換為 `low`（極速），逾時或失敗時只報真實錯誤，絕不自動靜默降檔。
+- 區域鎖定、SSE 即時串流與逾時：`vercel.json` 明確鎖定美國東岸 `iad1`（避開 `hkg1`），並將全鏈逾時對齊至 `150–180 秒`（`maxDuration: 180`、總預算 `175` 秒、後端單次呼叫 `165` 秒、前端 `AbortSignal.timeout` / `AbortController` `180` 秒）。`api/ask.js` 呼叫官方 `streamGenerateContent?alt=sse` 並以 SSE（`text/event-stream`＋`x-accel-buffering: no`）即時轉發，立即吐出首幀 `thinking` 與每 5 秒心跳，停用 SDK 內部重試迴圈（`retryOptions: { attempts: 1 }`）。
+- 單次拆書、壓圖與零多餘外部請求：模式 B（「開始拆書分析」）直連 `gemini-4-hydrogen`（單次點擊只發 1 次 Gemini API 請求，不夾帶額外外部網頁檢索、無自動重試），透過 1 次請求串流輸出頂部辨識列（區塊 0：`書名｜作者｜辨識把握度`，把握度不足時明確標示「資訊不足／無法確認」並停止硬編）與 3 大固定區塊，並支援 1–3 張多圖補拍（瀏覽器 Canvas 自動壓縮至長邊上限 `1280px`、JPEG `0.8`）。已移除自動視覺筆記觸發邏輯，「全書整理：十種版式」改為純手動按鈕（按下後循序 3 批 `4 + 4 + 2`、批間間隔 15 秒執行）。
+- 分段計時與錯誤透明化（禁止靜默降級）：在 `reading-dusky.vercel.app` 及任何 `*.vercel.app` 部署網域一律強制啟用 Vercel 後端 API 直連模式；等待、成功與失敗畫面均明確拆出「實際模型與思考檔位」、「首字耗時 (TTFT)」、「總耗時」與「HTTP 狀態碼」，**絕不靜默退回 GitHub 複製模式或降檔**。注意：若要在 Vercel Preview 預覽網址直接測試，請在 Environment Variables 同時勾選 **Preview** 環境（或合併至 `main` 於正式網址 `https://reading-dusky.vercel.app/` 使用）。
 
-注意：Gemini 4 Hydrogen 免費層受每分鐘／每日請求上限影響（可能遇 `429`）；每次回答下方、底部狀態列與錯誤詳情均會顯示 API 實際回傳的模型名稱、實際套用思考檔位、HTTP 狀態碼與耗時（不寫死顯示值）。
+注意：Gemini 4 Hydrogen 免費層受每分鐘／每日請求上限影響（可能遇 `429`）；每次回答下方、底部狀態列與錯誤詳情均會顯示 API 實際回傳的模型名稱、實際套用思考檔位、HTTP 狀態碼、首字耗時 (TTFT) 與總耗時（不寫死顯示值）。
 
 GitHub Pages 靜態網域無 `/api/ask` 後端，維持「複製提問文字」模式。
 
